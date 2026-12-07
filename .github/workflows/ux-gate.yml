@@ -1,0 +1,74 @@
+# Reusable UX gate (nf-ux): a PR that changes UI files needs a complete UX record
+# ({NN}-UX.md or .planning/quick/<id>/UX.md) and may use only rule ids from the app's UX rules file.
+# The script is plugins/neonflower-gsd/bin/ux-gate.cjs of this repo, at harness_ref, so CI and the
+# local plugin run the same code. Call it from a workflow that filters on the UI paths:
+#
+#   on:
+#     pull_request:
+#       types: [opened, reopened, ready_for_review, synchronize]
+#       paths: ['lib/**/presentation/**', 'design/PATTERNS.md']
+#   jobs:
+#     ux-gate:
+#       if: github.event.pull_request.draft == false
+#       permissions: { contents: read, pull-requests: read }
+#       uses: Neon-Flower/nf-harness/.github/workflows/ux-gate.yml@v1
+#       with:
+#         ui_paths: '["lib/**/presentation/**"]'
+#         ux_rules: design/PATTERNS.md
+#
+# Cheap on purpose: one job, no dependencies (node is on the runner), shallow checkout, file list from the API.
+name: ux-gate
+
+on:
+  workflow_call:
+    inputs:
+      ui_paths:
+        description: "Globs of UI source (JSON list or comma list). Empty = neonflower.ui_paths from .planning/config.json."
+        type: string
+        default: ""
+      ux_rules:
+        description: "Path of the app's UX rules file. Empty = neonflower.ux_rules from .planning/config.json."
+        type: string
+        default: ""
+      harness_ref:
+        description: "Tag or SHA of nf-harness to take the gate script from. Keep it equal to the @ref of the uses: line."
+        type: string
+        default: "v1"
+
+permissions: {}
+
+jobs:
+  ux-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Neon-Flower/nf-harness
+          ref: ${{ inputs.harness_ref }}
+          path: .nf-harness
+          persist-credentials: false
+          sparse-checkout: plugins/neonflower-gsd/bin/ux-gate.cjs
+          sparse-checkout-cone-mode: false
+      - name: Changed files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' > "$RUNNER_TEMP/files.txt"
+      - name: UX gate
+        env:
+          UI_PATHS: ${{ inputs.ui_paths }}
+          UX_RULES: ${{ inputs.ux_rules }}
+        run: |
+          set -euo pipefail
+          args=(--files "$RUNNER_TEMP/files.txt")
+          if [ -n "$UI_PATHS" ]; then args+=(--ui-paths "$UI_PATHS"); fi
+          if [ -n "$UX_RULES" ]; then args+=(--ux-rules "$UX_RULES"); fi
+          node .nf-harness/plugins/neonflower-gsd/bin/ux-gate.cjs "${args[@]}"

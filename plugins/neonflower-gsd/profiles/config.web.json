@@ -1,0 +1,29 @@
+{
+  "agent_skills": {
+    "gsd-verifier": [
+      "global:gsd-nf-verifier-rules"
+    ],
+    "gsd-planner": [
+      "global:gsd-nf-planner-rules"
+    ],
+    "gsd-executor": [
+      "global:gsd-nf-executor-rules"
+    ]
+  },
+  "neonflower": {
+    "gap_rounds": 1,
+    "gap_tripwire": true,
+    "dashboard": true,
+    "autonomy_level": "doors",
+    "uat_tools": "browser"
+  },
+  "gates": {
+    "execute_next_plan": false,
+    "confirm_transition": false,
+    "confirm_milestone_scope": true
+  },
+  "workflow": {
+    "human_verify_mode": "end-of-phase",
+    "live_dom_uat": true
+  }
+}

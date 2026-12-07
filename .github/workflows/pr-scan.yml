@@ -1,0 +1,120 @@
+# Reusable PR security scan. Product repos call it from templates/security.yml
+# (uses: Neon-Flower/nf-harness/.github/workflows/pr-scan.yml@v1).
+# Fast on purpose (target <= 2 min): Actions minutes are scarce. GitHub bills
+# every job as at least 1 minute, so the small scanners share ONE job, and the
+# osv-scanner job (a reusable workflow, so it cannot be a step) runs only when
+# the PR changes a dependency manifest or lockfile. A typical PR bills 1 minute.
+#
+# PR mode = "new findings only": every scanner looks at what the PR adds, so
+# the existing backlog (found by weekly-scan.yml) does not block unrelated PRs.
+#
+# Private repos without GitHub Code Security cannot upload SARIF, so results go
+# to annotations, the job log and the job summary. No cloud credentials here.
+name: pr-scan
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  scan:
+    name: scan (gitleaks, zizmor, ruff S – changed files)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      deps: ${{ steps.list.outputs.deps }}
+    steps:
+      - id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/pulls/$PR/files" --paginate \
+            --jq '.[] | select(.status != "removed") | .filename' > "$RUNNER_TEMP/changed.txt"
+          changed="$RUNNER_TEMP/changed.txt"
+          # Manifests and lockfiles osv-scanner reads. No change here = no new vulns to find.
+          deps_re='(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|uv\.lock|poetry\.lock|pyproject\.toml|Pipfile\.lock|requirements[^/]*\.txt|go\.(mod|sum)|Cargo\.lock|Gemfile\.lock|composer\.lock|pom\.xml|[^/]*\.gradle(\.kts)?|gradle\.lockfile)$'
+          {
+            echo "files=$(jq -Rsc 'split("\n") | map(select(length > 0))' "$changed")"
+            echo "python=$(grep -cE '\.py$' "$changed" || true)"
+            echo "workflows=$(grep -E '^\.github/workflows/[^/]+\.ya?ml$' "$changed" | tr '\n' ' ' || true)"
+            if grep -qE "$deps_re" "$changed"; then echo "deps=true"; else echo "deps=false"; fi
+          } >> "$GITHUB_OUTPUT"
+
+      - if: steps.list.outputs.files != '[]'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The gitleaks ACTION needs a paid license for org repos; the MIT binary does not.
+      - name: Install gitleaks (checksum verified)
+        if: steps.list.outputs.files != '[]'
+        env:
+          GITLEAKS_VERSION: 8.30.1
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"; cd "$workdir"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL "$base/$tarball" -o "$tarball"
+          curl -sSfL "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt" -o checksums.txt
+          grep " $tarball\$" checksums.txt | sha256sum -c -
+          tar -xzf "$tarball" gitleaks
+          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+
+      # Copy the changed files (same relative paths, so .gitleaks.toml path
+      # allowlists still match) and scan only that copy.
+      - name: secrets (gitleaks, changed files)
+        if: steps.list.outputs.files != '[]'
+        env:
+          FILES: ${{ steps.list.outputs.files }}
+        run: |
+          set -euo pipefail
+          scan="$(mktemp -d)"
+          jq -r '.[]' <<< "$FILES" | while IFS= read -r f; do
+            if [ -f "$f" ]; then install -D -m 0644 "$f" "$scan/$f"; fi
+          done
+          args=(dir . --redact --no-banner)
+          if [ -f .gitleaks.toml ]; then args+=(--config "$PWD/.gitleaks.toml"); fi
+          cd "$scan" && gitleaks "${args[@]}"
+
+      # The next scanners run even when an earlier one fails, so one run shows every finding.
+      - name: workflows (zizmor, changed files)
+        if: ${{ !cancelled() && steps.list.outputs.workflows != '' }}
+        uses: zizmorcore/zizmor-action@53290badfa369cb0bf7ad16342cb62c2fa47ac7b # v0.8.0
+        with:
+          inputs: ${{ steps.list.outputs.workflows }}
+          version: 1.31.1
+          advanced-security: "false"
+          annotations: "true"
+          min-severity: medium
+
+      - name: python (ruff S, changed files)
+        if: ${{ !cancelled() && steps.list.outputs.python != '0' }}
+        env:
+          FILES: ${{ steps.list.outputs.files }}
+        run: |
+          set -euo pipefail
+          jq -r '.[] | select(endswith(".py"))' <<< "$FILES" > "$RUNNER_TEMP/py.txt"
+          # Test code: assert, fixture secrets and non-crypto random are normal there.
+          ignores='["S101","S105","S106","S311"]'
+          xargs -a "$RUNNER_TEMP/py.txt" pipx run ruff==0.17.2 check --select S --output-format github --no-cache \
+            --config "lint.per-file-ignores = {\"**/tests/**\" = $ignores, \"**/test_*.py\" = $ignores, \"**/*_test.py\" = $ignores, \"**/conftest.py\" = $ignores}"
+
+  dependencies:
+    name: dependencies (osv-scanner, new vulns only)
+    needs: scan
+    if: ${{ !cancelled() && needs.scan.outputs.deps == 'true' }}
+    permissions:
+      actions: read
+      contents: read
+      security-events: write # required by the called workflow; SARIF upload is off
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@b1d267aea5211fa648d9d442fa64b90dbdcbdd36 # v2.7.0
+    with:
+      upload-sarif: false

@@ -1,0 +1,38 @@
+{
+  "baseProfile": "full",
+  "disabledClusters": [
+    "ns_meta",
+    "docs",
+    "ai_eval",
+    "research_ideate"
+  ],
+  "explicitAdds": [],
+  "explicitRemoves": [
+    "workspace",
+    "thread",
+    "inbox",
+    "autonomous",
+    "profile-user",
+    "mempalace-recall",
+    "mempalace-capture",
+    "ultraplan-phase",
+    "quick-batch",
+    "import",
+    "manager",
+    "review-backlog",
+    "stats",
+    "undo",
+    "extract-learnings",
+    "audit-uat",
+    "plan-review-convergence",
+    "fast",
+    "audit-fix",
+    "cleanup",
+    "milestone-summary",
+    "pr-branch",
+    "ui-review",
+    "capture",
+    "map-codebase",
+    "onboard"
+  ]
+}

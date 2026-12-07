@@ -1,0 +1,9 @@
+# Copy to <product repo>/.github/zizmor.yml.
+# Third-party actions must be pinned to a full SHA. nf-harness reusable workflows
+# are pinned to a tag (@v1) on purpose: a fix reaches every repo when the tag moves.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "Neon-Flower/nf-harness/*": ref-pin
+        "*": hash-pin

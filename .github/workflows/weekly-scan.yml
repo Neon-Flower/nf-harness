@@ -1,0 +1,174 @@
+# Reusable weekly full scan. Product repos call it on a schedule from
+# templates/security.yml. It reports, it does not gate: every tool writes a
+# JSON artifact named sec-<tool> for triage.
+# No cloud credentials here.
+name: weekly-scan
+
+on:
+  workflow_call:
+    inputs:
+      staging_url:
+        description: "Staging URL for a passive ZAP baseline scan. Empty = skip."
+        type: string
+        default: ""
+
+permissions: {}
+
+jobs:
+  dependencies:
+    name: dependencies (osv-scanner, full)
+    permissions:
+      actions: read
+      contents: read
+      security-events: write # required by the called workflow; SARIF upload is off
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b1d267aea5211fa648d9d442fa64b90dbdcbdd36 # v2.7.0
+    with:
+      upload-sarif: false
+      fail-on-vuln: false
+
+  history-secrets:
+    name: secrets in git history (trufflehog, verified only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # history: catches secrets deleted from the tree but still in git
+          persist-credentials: false
+      - name: Install trufflehog (checksum verified)
+        env:
+          TRUFFLEHOG_VERSION: 3.99.7
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"; cd "$workdir"
+          base="https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}"
+          tarball="trufflehog_${TRUFFLEHOG_VERSION}_linux_amd64.tar.gz"
+          curl -sSfL "$base/$tarball" -o "$tarball"
+          curl -sSfL "$base/trufflehog_${TRUFFLEHOG_VERSION}_checksums.txt" -o checksums.txt
+          grep " $tarball\$" checksums.txt | sha256sum -c -
+          tar -xzf "$tarball" trufflehog
+          sudo install -m 0755 trufflehog /usr/local/bin/trufflehog
+      # --results=verified: only secrets that still work. The JSON holds redacted
+      # values only; the raw secret is dropped before upload.
+      - name: trufflehog
+        run: |
+          set -euo pipefail
+          trufflehog git "file://$PWD" --results=verified --json --no-update \
+            | jq -c 'del(.Raw, .RawV2)' > trufflehog.json
+          n=$(wc -l < trufflehog.json | tr -d ' ')
+          echo "### trufflehog: $n verified secret(s) in history" >> "$GITHUB_STEP_SUMMARY"
+          [ "$n" = "0" ]
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sec-trufflehog
+          path: trufflehog.json
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # Full-tree backlog for the findings register. PR scans only look at changed
+  # files, so this is where existing secrets-in-tree and workflow issues show up.
+  backlog:
+    name: backlog (gitleaks full tree, zizmor all workflows)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install gitleaks (checksum verified)
+        env:
+          GITLEAKS_VERSION: 8.30.1
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"; cd "$workdir"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL "$base/$tarball" -o "$tarball"
+          curl -sSfL "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt" -o checksums.txt
+          grep " $tarball\$" checksums.txt | sha256sum -c -
+          tar -xzf "$tarball" gitleaks
+          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+      - name: gitleaks (report only, values redacted)
+        run: |
+          args=(dir . --redact --no-banner --exit-code 0 --report-format json --report-path gitleaks.json)
+          if [ -f .gitleaks.toml ]; then args+=(--config .gitleaks.toml); fi
+          gitleaks "${args[@]}"
+          # keep metadata only, never any part of the secret or its line
+          jq '[.[] | {RuleID, Description, File, StartLine, Fingerprint}]' gitleaks.json > g.json && mv g.json gitleaks.json
+          echo "### gitleaks: $(jq length gitleaks.json) finding(s) in tree" >> "$GITHUB_STEP_SUMMARY"
+      - name: zizmor (report only)
+        if: hashFiles('.github/workflows/*') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pipx run zizmor==1.31.1 --min-severity medium --format json .github/workflows > zizmor.json || true
+          echo "### zizmor: $(jq length zizmor.json) finding(s)" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sec-backlog
+          path: |
+            gitleaks.json
+            zizmor.json
+          retention-days: 30
+          if-no-files-found: ignore
+
+  trivy:
+    name: vulns + misconfig (trivy fs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Binary, not trivy-action: the action's tags were hijacked in March 2026.
+      - name: Install trivy (checksum verified)
+        env:
+          TRIVY_VERSION: 0.76.1
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"; cd "$workdir"
+          base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          tarball="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -sSfL "$base/$tarball" -o "$tarball"
+          curl -sSfL "$base/trivy_${TRIVY_VERSION}_checksums.txt" -o checksums.txt
+          grep " $tarball\$" checksums.txt | sha256sum -c -
+          tar -xzf "$tarball" trivy
+          sudo install -m 0755 trivy /usr/local/bin/trivy
+      # misconfig covers Dockerfile, Terraform, Kubernetes, GitHub-hosted IaC.
+      - name: trivy fs
+        run: |
+          set -euo pipefail
+          trivy fs . --scanners vuln,misconfig --severity HIGH,CRITICAL --format json --output trivy.json --quiet
+          trivy convert --format table trivy.json >> "$GITHUB_STEP_SUMMARY" || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sec-trivy
+          path: trivy.json
+          retention-days: 30
+          if-no-files-found: ignore
+
+  zap:
+    name: passive web scan (ZAP baseline, staging)
+    if: inputs.staging_url != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
+        with:
+          target: ${{ inputs.staging_url }}
+          # A staging that scales to zero needs a slow first response (cold start).
+          cmd_options: '-z "-config connection.timeoutInSecs=120"'
+          allow_issue_writing: false # findings go to your findings register, not to issues here
+          fail_action: false
+          artifact_name: sec-zap

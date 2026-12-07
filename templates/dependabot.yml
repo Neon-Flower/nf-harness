@@ -1,0 +1,103 @@
+# Dependabot template (nf-harness, from v2 2026-10-24). Copy to <repo>/.github/dependabot.yml.
+# Few PRs on purpose: every Dependabot PR runs the full CI and costs minutes.
+# - One grouped PR per ecosystem for minor + patch, one for security fixes.
+# - Major version bumps are not proposed (they need a person); security fixes
+#   still come, even when they are a major bump.
+# - GitHub Actions: one monthly PR incl. majors (keeps SHA pins current).
+# - cooldown: skip releases younger than N days (hijacked-package defence).
+# Keep only the ecosystems the repo uses; add directories as needed.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule: { interval: "weekly" }
+    cooldown: { default-days: 5 }
+    open-pull-requests-limit: 2
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: "uv"  # or "pip"
+    directory: "/"
+    schedule: { interval: "weekly" }
+    cooldown: { default-days: 5 }
+    open-pull-requests-limit: 2
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: "pub"
+    directory: "/"
+    schedule: { interval: "weekly" }
+    cooldown: { default-days: 5 }
+    open-pull-requests-limit: 2
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule: { interval: "monthly" }
+    cooldown: { default-days: 5 }
+    open-pull-requests-limit: 2
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: "terraform"
+    directories:
+      - "/terraform/envs/*"
+    schedule: { interval: "monthly" }
+    cooldown: { default-days: 7 }
+    open-pull-requests-limit: 2
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule: { interval: "monthly" }
+    cooldown: { default-days: 7 }
+    open-pull-requests-limit: 1
+    groups:
+      all:
+        applies-to: version-updates
+        patterns: ["*"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]

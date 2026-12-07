@@ -1,0 +1,280 @@
+{
+  "id": "neonflower",
+  "role": "feature",
+  "version": "0.17.0",
+  "title": "Neon Flower PM layer",
+  "description": "Gap budget (one fix round, then a decision card), phase dashboard, discovery before discuss, autonomous UAT, questions only on one-way doors.",
+  "tier": "full",
+  "requires": [],
+  "engines": {
+    "gsd": ">=1.16.0"
+  },
+  "runtimeCompat": {
+    "supported": [
+      "*"
+    ],
+    "unsupported": []
+  },
+  "skills": [
+    "nf-discover",
+    "nf-redteam",
+    "nf-dashboard",
+    "nf-verifier-rules",
+    "nf-planner-rules",
+    "nf-executor-rules",
+    "nf-ship",
+    "nf-ui",
+    "nf-ui-rules",
+    "nf-ux",
+    "nf-review"
+  ],
+  "agents": [],
+  "hooks": [],
+  "config": {
+    "neonflower.discovery": {
+      "type": "boolean",
+      "default": true,
+      "description": "Run nf-discover before discuss-phase and treat DISCOVERY.md as a locked decision."
+    },
+    "neonflower.gap_rounds": {
+      "type": "number",
+      "default": 1,
+      "description": "Automatic gap-closure rounds per phase before the user decides (ship with overrides / one more round / cut scope)."
+    },
+    "neonflower.gap_tripwire": {
+      "type": "boolean",
+      "default": true,
+      "description": "Block a second gap-closure round at plan:post until a GAP-DECISION.md exists in the phase dir."
+    },
+    "neonflower.dashboard": {
+      "type": "boolean",
+      "default": true,
+      "description": "Render .claude/visuals/gsd-dashboard.html after verification."
+    },
+    "neonflower.autonomy_level": {
+      "type": "enum",
+      "values": [
+        "ask-all",
+        "doors",
+        "none"
+      ],
+      "default": "doors",
+      "description": "doors = ask the user only on one-way doors, low confidence or human-only items."
+    },
+    "neonflower.uat_tools": {
+      "type": "enum",
+      "values": [
+        "auto",
+        "browser",
+        "chrome",
+        "ios-sim",
+        "computer-use"
+      ],
+      "default": "auto",
+      "description": "Tools the orchestrator may drive to run UAT itself."
+    },
+    "neonflower.remote_dashboard": {
+      "type": "string",
+      "default": "",
+      "description": "claude.ai link of the shared 'GSD lanes' Artifact; empty = local dashboard only."
+    },
+    "neonflower.check_commands": {
+      "type": "string",
+      "default": "",
+      "description": "Shell command for local ship checks (mirror the PR CI). Empty = build_command && test_command."
+    },
+    "neonflower.docs_paths": {
+      "type": "string",
+      "default": "README.md,docs/",
+      "description": "Docs that nf-ship updates for each user-facing change, as a JSON list or comma-separated paths, set per repo (e.g. [\"apps/docs/src/content/docs/\", \"apps/docs/whats-new-unreleased.md\"]). The docs gate needs a change under one of them or a 'not needed – <reason>' row in NN-DOCS.md."
+    },
+    "neonflower.ship_gate": {
+      "type": "boolean",
+      "default": true,
+      "description": "Block /gsd-ship until nf-ship's local checks passed on the current commit."
+    },
+    "neonflower.review_gate": {
+      "type": "boolean",
+      "default": true,
+      "description": "Refuse git push, gh pr create and gh pr ready until a code review and a security review are recorded for the commit (skill nf-review, bin/review-gate.cjs). Only .md and .planning/ changes pass with a docs-only record."
+    },
+    "neonflower.linked_repos": {
+      "type": "string",
+      "default": "",
+      "description": "Comma-separated paths of other repos that a phase of this project also changes (e.g. ~/dev/other-repo). nf-ship ships their phase-N branches too."
+    },
+    "neonflower.prototype_first": {
+      "type": "boolean",
+      "default": true,
+      "description": "UI-SPEC only after an approved interactive prototype (/gsd-nf-ui). false = plain /gsd-ui-phase behaviour."
+    },
+    "neonflower.ui_paths": {
+      "type": "string",
+      "default": "",
+      "description": "Per repo: globs of UI source (JSON list or comma-separated, e.g. [\"apps/admin/src/\", \"lib/**/*.dart\"]). A diff that touches them needs a UX record (nf-ux); bin/ux-gate.cjs blocks the ship without it. Empty = no UX gate."
+    },
+    "neonflower.ux_rules": {
+      "type": "string",
+      "default": "",
+      "description": "Per repo: path of the app's UX rules file (PATTERNS.md with '## P-NN Name' rules), e.g. packages/design-system/PATTERNS.md or design/PATTERNS.md."
+    },
+    "neonflower.prototype_url": {
+      "type": "string",
+      "default": "",
+      "description": "Per repo: link of the product's one pinned interactive prototype artifact (nf-ui). Two apps in one repo: a JSON object {\"<app or path>\": \"<url>\"}. Empty = nf-ui finds or asks for it once, then sets it."
+    },
+    "neonflower.approvers": {
+      "type": "string",
+      "default": "wojciech,owner",
+      "description": "Per repo: names whose approved_by (name plus a link to the card or thread) counts as the owner in UX records; bin/ux-gate.cjs. JSON list or comma-separated."
+    }
+  },
+  "steps": [
+    {
+      "point": "discuss:pre",
+      "ref": {
+        "skill": "nf-discover"
+      },
+      "produces": [
+        "DISCOVERY.md"
+      ],
+      "consumes": [],
+      "when": "neonflower.discovery",
+      "onError": "skip"
+    },
+    {
+      "point": "verify:post",
+      "ref": {
+        "skill": "nf-dashboard"
+      },
+      "produces": [],
+      "consumes": [],
+      "when": "neonflower.dashboard",
+      "onError": "skip"
+    }
+  ],
+  "contributions": [
+    {
+      "point": "discuss:pre",
+      "into": "orchestrator",
+      "fragment": {
+        "path": "fragments/discuss-pre.md"
+      },
+      "produces": [],
+      "consumes": [],
+      "when": "neonflower.discovery",
+      "onError": "skip"
+    },
+    {
+      "point": "verify:pre",
+      "into": "orchestrator",
+      "fragment": {
+        "path": "fragments/verify-pre.md"
+      },
+      "produces": [],
+      "consumes": [],
+      "onError": "skip"
+    },
+    {
+      "point": "verify:post",
+      "into": "orchestrator",
+      "fragment": {
+        "path": "fragments/verify-post.md"
+      },
+      "produces": [],
+      "consumes": [],
+      "onError": "skip"
+    },
+    {
+      "point": "plan:pre",
+      "into": "planner",
+      "fragment": {
+        "path": "fragments/plan-pre-planner.md"
+      },
+      "produces": [],
+      "consumes": [],
+      "onError": "skip"
+    },
+    {
+      "point": "plan:pre",
+      "into": "checker",
+      "fragment": {
+        "path": "fragments/plan-pre-checker.md"
+      },
+      "produces": [],
+      "consumes": [],
+      "onError": "skip"
+    },
+    {
+      "point": "discuss:post",
+      "into": "orchestrator",
+      "fragment": {
+        "path": "fragments/refresh-dashboard.md"
+      },
+      "produces": [],
+      "consumes": [],
+      "when": "neonflower.dashboard",
+      "onError": "skip"
+    },
+    {
+      "point": "execute:wave:post",
+      "into": "verifier",
+      "fragment": {
+        "path": "fragments/refresh-dashboard.md"
+      },
+      "produces": [],
+      "consumes": [],
+      "when": "neonflower.dashboard",
+      "onError": "skip"
+    },
+    {
+      "point": "ship:post",
+      "into": "orchestrator",
+      "fragment": {
+        "path": "fragments/refresh-dashboard.md"
+      },
+      "produces": [],
+      "consumes": [],
+      "when": "neonflower.dashboard",
+      "onError": "skip"
+    }
+  ],
+  "gates": [
+    {
+      "point": "plan:post",
+      "check": {
+        "predicate": {
+          "kind": "command-exit-zero",
+          "command": "f=$(ls \"${PHASE_DIR}\"/*-DISCOVERY.md 2>/dev/null | head -1); [ -z \"$f\" ] && exit 0; grep -q '^proceed: no' \"$f\" && { echo 'neonflower discovery: DISCOVERY.md says do not proceed (skip/defer). Change the decision or remove the phase.'; exit 1; }; exit 0"
+        }
+      },
+      "when": "neonflower.discovery",
+      "blocking": true,
+      "onError": "skip"
+    },
+    {
+      "point": "plan:post",
+      "check": {
+        "predicate": {
+          "kind": "command-exit-zero",
+          "command": "d=\"${PHASE_DIR}\"; ls \"$d\"/*-GAP-DECISION.md >/dev/null 2>&1 && exit 0; done_gap=0; new_gap=0; for p in \"$d\"/*-PLAN.md; do [ -f \"$p\" ] || continue; grep -q '^gap_closure: true' \"$p\" || continue; s=\"${p%-PLAN.md}-SUMMARY.md\"; if [ -f \"$s\" ]; then done_gap=1; else new_gap=1; fi; done; if [ \"$done_gap\" = 1 ] && [ \"$new_gap\" = 1 ]; then echo 'neonflower gap budget: a gap-closure round already ran in this phase. Decide first (ship with overrides / one more round / cut scope) and record it in <NN>-GAP-DECISION.md'; exit 1; fi; exit 0"
+        }
+      },
+      "when": "neonflower.gap_tripwire",
+      "blocking": true,
+      "onError": "skip"
+    },
+    {
+      "point": "ship:pre",
+      "check": {
+        "predicate": {
+          "kind": "command-exit-zero",
+          "command": "m=\"$(git rev-parse --git-dir 2>/dev/null)/nf-ship-ready\"; [ -f \"$m\" ] && [ \"$(cat \"$m\")\" = \"$(git rev-parse HEAD)\" ] && exit 0; echo 'neonflower ship gate: local checks have not passed on this commit. Run /nf-ship <phase> (or bash ~/.gsd/capabilities/neonflower/bin/ship-checks.sh).'; exit 1"
+        }
+      },
+      "when": "neonflower.ship_gate",
+      "blocking": true,
+      "onError": "halt"
+    }
+  ]
+}

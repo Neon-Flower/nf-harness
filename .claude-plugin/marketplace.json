@@ -1,0 +1,14 @@
+{
+  "name": "nf-harness",
+  "description": "Public Claude Code plugins and CI harness of Neon Flower",
+  "owner": {
+    "name": "Neon Flower"
+  },
+  "plugins": [
+    {
+      "name": "neonflower-gsd",
+      "source": "./plugins/neonflower-gsd",
+      "description": "GSD layer: gap budget, phase dashboard, discovery before discuss, autonomous UAT, one-way-door-only questions, review before push"
+    }
+  ]
+}

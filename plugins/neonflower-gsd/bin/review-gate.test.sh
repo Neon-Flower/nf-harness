@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Self-test for review-gate.cjs with throwaway repos. Run: bash bin/review-gate.test.sh
+set -u
+G="$(cd "$(dirname "$0")" && pwd)/review-gate.cjs"; T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+fail() { echo "FAIL: $1"; exit 1; }
+O="$T/origin.git"; R="$T/app"
+git init -q --bare -b main "$O"
+git init -q -b main "$R" && mkdir -p "$R/.planning" && echo '{}' > "$R/.planning/config.json"
+git -C "$R" add -A && git -C "$R" commit -q -m init && git -C "$R" remote add origin "$O" && git -C "$R" push -q origin main && git -C "$R" fetch -q origin
+add() { mkdir -p "$R/$(dirname "$1")"; echo x >> "$R/$1"; git -C "$R" add -A && git -C "$R" commit -q -m "feat: $1"; }
+# hook verdict for a Bash command run in $2 (default the repo): prints a deny JSON or nothing
+hook() { node -e 'process.stdout.write(JSON.stringify({tool_name:"Bash",cwd:process.argv[2],tool_input:{command:process.argv[1]}}))' "$1" "${2:-$R}" | node "$G"; }
+denied() { hook "$@" | grep -q '"deny"'; }
+rec() { (cd "$R" && node "$G" "$@" >/dev/null 2>&1); }
+
+git -C "$R" switch -q -c fix-1
+add src/app.ts
+denied "git push -u origin fix-1" || fail "push without a record must be refused"
+denied "gh pr create --draft --title x --body y" || fail "gh pr create without a record must be refused"
+denied "gh pr ready" || fail "gh pr ready without a record must be refused"
+denied "env -u AI_AGENT \$(env | grep -o '^CLAUDE[A-Z_0-9]*' | sed 's/^/-u /') git push origin fix-1" || fail "an env -u prefixed push must be refused"
+denied "cd $R && git push origin fix-1" "$T" || fail "cd <repo> && git push without a record must be refused"
+denied "git -C $R push origin fix-1" "$T" || fail "git -C <repo> push without a record must be refused"
+rec docs-only && fail "docs-only must refuse a source change"
+rec record --code-rounds 1 --security-rounds 1 --fixed 2 || fail "record must succeed on a clean tree"
+denied "git push -u origin fix-1" && fail "push with a record for HEAD must pass"
+denied "gh pr ready" && fail "gh pr ready with a record must pass"
+denied "env -u AI_AGENT \$(env | grep -o '^CLAUDE[A-Z_0-9]*' | sed 's/^/-u /') git push -u origin fix-1 2>&1 | tail -5" && fail "an env -u prefixed push of a reviewed commit must pass"
+denied "$(printf "git commit -q -F - <<'EOF'\nfix: bash -c git push; gh pr create\nEOF\ngit push origin fix-1")" && fail "a heredoc commit message then a reviewed push must pass"
+[ -f "$(git -C "$R" rev-parse --path-format=absolute --git-common-dir)/nf-reviews/$(git -C "$R" rev-parse HEAD).json" ] || fail "record file must be keyed by the HEAD sha"
+add src/more.ts
+denied "git push origin fix-1" || fail "a record for an older sha must not count"
+echo dirty >> "$R/src/more.ts"
+rec record --code-rounds 1 --security-rounds 1 --fixed 0 && fail "record must refuse uncommitted changes"
+git -C "$R" checkout -q -- src/more.ts
+denied "git push origin main" && fail "a ref with no change against the base passes"
+
+git -C "$R" switch -q -c docs-1 main
+add README.md
+add .planning/quick/1-x/SUMMARY.md
+denied "git push origin docs-1" || fail "docs-only branch still needs its docs-only record"
+rec docs-only || fail "docs-only must pass for only .md and .planning/ files"
+denied "git push origin docs-1" && fail "docs-only record must let the push pass"
+grep -q 'docs-only, no review' "$(git -C "$R" rev-parse --path-format=absolute --git-common-dir)/nf-reviews/$(git -C "$R" rev-parse HEAD).json" || fail "docs-only record must say so"
+add docs/guide.mdx
+rec docs-only && fail "a .mdx file is not docs-only"
+
+denied "git push origin --tags" && fail "tag pushes are not gated"
+denied "git push origin --delete old-branch" && fail "branch deletions are not gated"
+denied "git status" && fail "other commands pass"
+denied 'git commit -m "then git push"' && fail "quoted text is data"
+
+# --- bypasses from the independent review (each must fail closed) ---
+GD="$(git -C "$R" rev-parse --path-format=absolute --git-common-dir)"
+N0="$T/plain0"; git init -q -b main "$N0" && git -C "$N0" commit -q --allow-empty -m init
+git -C "$R" switch -q -c rev-1 main
+add src/r.ts
+rec record --code-rounds 1 --security-rounds 1 --fixed 0 || fail "record rev-1"
+REV1="$(git -C "$R" rev-parse HEAD)"
+# 1. --tags / --prune / --mirror do not switch the gate off
+denied "git push origin --tags fix-1" || fail "--tags plus an unreviewed branch must be refused"
+denied "git push --prune origin fix-1" || fail "--prune must not switch the gate off"
+denied "git push --mirror origin" || fail "--mirror checks every branch"
+denied "git push --tags" && fail "a pure --tags push is not gated"
+denied "git push origin --delete fix-1" && fail "a pure delete is not gated"
+# 2. --all and bare push
+denied "git push --all origin" || fail "--all with HEAD reviewed but another branch not must be refused"
+denied "git push origin" && fail "bare push of the reviewed current branch passes"
+denied "git push" && fail "bare git push of the reviewed current branch passes"
+git -C "$R" config push.default matching
+denied "git push origin" || fail "bare push with push.default=matching must be refused"
+git -C "$R" config --unset push.default
+git -C "$R" config remote.origin.push 'refs/heads/*:refs/heads/*'
+denied "git push origin" || fail "bare push with remote.origin.push must be refused"
+git -C "$R" config --unset remote.origin.push
+git -C "$R" switch -q fix-1
+denied "git push" || fail "bare push of an unreviewed current branch must be refused"
+git -C "$R" switch -q rev-1
+# 3. sources the gate cannot resolve
+denied 'git push origin $BR' || fail "a variable refspec must be refused"
+denied 'git push origin "$(git branch --show-current)"' || fail "a command-substitution refspec must be refused"
+denied "git push origin nosuch:nosuch" || fail "an unknown source must be refused"
+denied "gh pr create --head someone:fix-1 --title x" || fail "gh pr create --head owner:branch must be refused"
+denied "gh pr create --head rev-1 --title x" && fail "gh pr create --head <reviewed branch> passes"
+denied "gh pr create --head=fix-1 --title x" || fail "gh pr create --head=<unreviewed> must be refused"
+denied "git push origin :old" && fail "a delete refspec passes"
+denied "git push origin tag v9" && fail "the word tag passes"
+denied "git push origin HEAD:refs/heads/x" && fail "HEAD:dst of a reviewed HEAD passes"
+# 4. wrappers and separators
+denied 'bash -c "git push origin fix-1"' || fail "bash -c push of an unreviewed branch must be refused"
+denied 'bash -c "git push origin rev-1"' && fail "bash -c push of a reviewed branch is read and passes"
+denied "sh -c 'gh pr create --head fix-1 --title x'" || fail "sh -c gh pr create of an unreviewed head must be refused"
+denied "bash -lc 'git push origin fix-1'" || fail "bash -lc push must be refused"
+denied "x=\$(bash -c 'git push origin fix-1')" || fail "bash -c inside \$( ) must be refused"
+denied "ssh host 'git push origin fix-1'" || fail "ssh wrapper must be refused"
+# quoted prose is data, also with brackets and separators inside it (re-review 1)
+denied 'git commit -m "fix(gate): stop git push bypass"' && fail "a commit message with git push and brackets passes"
+denied 'git commit -am "explain how git push works (and gh pr create)"' && fail "a commit message with (gh pr create) passes"
+denied 'gh pr create --title x --body "Refuses git push (and gh pr create) without a record"' && fail "a PR body mentioning git push passes for a reviewed HEAD"
+denied "git commit -m 'a; git push origin fix-1'" && fail "single-quoted prose with ; git push passes"
+# prose that quotes a bash -c or eval push is still prose (third review 1)
+denied "git commit -m \"fix(gate): deny bash -c 'git push origin x' wrappers\"" && fail "a commit message quoting a bash -c push passes"
+denied "gh pr create --title x --body \"Refuses \`bash -c 'git push'\` and \`eval 'git push'\` wrappers\"" && fail "a PR body quoting bash -c and eval pushes passes"
+# a folder in a variable is not followed: refused when the command pushes (third review 4)
+denied "R2=$R; cd \$R2 && git push origin fix-1" "$N0" || fail "cd \$VAR && push must be refused"
+denied "bash -c 'cd \$0 && git push origin fix-1' $R" "$N0" || fail "bash -c 'cd \$0 && push' must be refused"
+denied "git -C \$R2 push origin fix-1" "$N0" || fail "git -C \$VAR push must be refused"
+denied "cd \$R2 && git status" "$N0" && fail "cd \$VAR without a push passes"
+# a gated repo reached from a non-gated folder (re-review 3)
+denied "cd $R && bash -c 'git push origin fix-1'" "$N0" || fail "cd <gated> && bash -c push from a non-gated folder must be refused"
+denied "bash -c 'cd $R && git push origin fix-1'" "$N0" || fail "bash -c 'cd <gated> && push' from a non-gated folder must be refused"
+denied "eval 'cd $R; git push origin fix-1'" "$N0" || fail "eval 'cd <gated>; push' from a non-gated folder must be refused"
+denied "(git push origin fix-1)" || fail "subshell push must be refused"
+denied "{ git push origin fix-1; }" || fail "group push must be refused"
+denied "true | git push origin fix-1" || fail "push after a pipe must be refused"
+denied "sleep 0 & git push origin fix-1" || fail "push after & must be refused"
+denied "echo | xargs git push origin" || fail "xargs push must be refused"
+denied 'x=$(git push origin fix-1)' || fail "push inside \$( ) must be refused"
+denied 'eval "git push origin fix-1"' || fail "eval push must be refused"
+# 5. aliases, --git-dir, GIT_DIR, pushd
+denied "git -c alias.p=push p origin rev-1" || fail "git -c alias.* must be refused"
+git -C "$R" config alias.pp push
+denied "git pp origin fix-1" || fail "a configured push alias must be refused"
+git -C "$R" config --unset alias.pp
+git -C "$R" config alias.p1 p2; git -C "$R" config alias.p2 push
+denied "git p1 origin fix-1" || fail "a two-level push alias must be refused"
+git -C "$R" config alias.s1 '!f() { git push "$@"; }; f'
+denied "git s1 origin fix-1" || fail "a ! alias that runs git push must be refused"
+git -C "$R" config alias.s2 '!git push'
+denied "git s2 origin rev-1" || fail "a ! alias git push must be refused"
+git -C "$R" config alias.lg '!git log --graph --oneline'
+denied "git lg -5" && fail "a ! alias that runs git log passes (third review 2)"
+git -C "$R" config --unset alias.p1; git -C "$R" config --unset alias.p2; git -C "$R" config --unset alias.s1; git -C "$R" config --unset alias.s2; git -C "$R" config --unset alias.lg
+denied "git --git-dir=$GD push origin fix-1" "$T" || fail "--git-dir=<repo> push must be refused"
+denied "git --git-dir $GD push origin fix-1" "$T" || fail "--git-dir <repo> push must be refused"
+denied "GIT_DIR=$GD git push origin fix-1" "$T" || fail "GIT_DIR=<repo> push must be refused"
+denied "export GIT_DIR=$GD; git push origin fix-1" "$T" || fail "export GIT_DIR then push must be refused"
+denied "pushd $R && git push origin fix-1" "$T" || fail "pushd <repo> && push must be refused"
+# 10. heredoc bodies are data; commands after them are not
+denied "$(printf "bash <<'EOF'\ngit push origin fix-1\nEOF")" || fail "a push in a bash heredoc must be refused"
+denied "$(printf "bash -s <<EOF\ngit push origin fix-1\nEOF")" || fail "a push in a bash -s heredoc must be refused"
+denied "$(printf "python3 - <<'EOF'\nimport os; os.system('git push origin rev-1')\nEOF")" || fail "a push in a python heredoc must be refused"
+denied "$(printf "bash <<'EOF'\ngit push origin rev-1\nEOF")" && fail "a reviewed push in a bash heredoc passes"
+denied "$(printf "echo \$((1<<2))\ngit push origin fix-1")" || fail "<< in \$(( )) must not hide the next line"
+denied "$(printf "echo 'a <<EOF b'\ngit push origin fix-1")" || fail "<< inside quotes must not hide the next line"
+denied "$(printf "cat > /dev/null <<'EOF'\ngit push origin fix-1\nEOF")" && fail "a heredoc body is data"
+denied "$(printf "cat > /dev/null <<EOF\nhi\nEOF\ngit push origin fix-1")" || fail "a push after a heredoc must be refused"
+denied "$(printf "cat > /dev/null <<-EOF\n\thi\n\tEOF\ngit push origin fix-1")" || fail "a push after a <<- heredoc must be refused"
+# 11. git must be the command word
+denied "echo git push origin fix-1" && fail "echo git push is not a push"
+denied "grep -n 'git push origin' notes.txt" && fail "grep for git push is not a push"
+denied "sudo -E env FOO=1 git push origin fix-1" || fail "prefixed push must be refused"
+denied "time git push origin fix-1" || fail "time git push must be refused"
+# 12. tags in every form
+git -C "$R" tag vbad fix-1
+denied "git push origin vbad:refs/heads/main" || fail "a tag pushed onto a branch must be refused"
+denied "git push origin vbad:refs/tags/vbad" && fail "a tag pushed as a tag passes"
+git -C "$R" tag v2 fix-1
+denied "git push origin v2" && fail "an existing tag name is not gated"
+denied "git push origin refs/tags/v2" && fail "refs/tags/ is not gated"
+denied "git push origin tag v2" && fail "tag <name> is not gated"
+# 8. gh pr ready <n>: the PR head must resolve locally (a fake gh prints $FAKE_SHA)
+mkdir -p "$T/bin"; printf '#!/bin/sh\necho "$@" >> "%s/gh.log"\n[ "$2" = view ] && [ -n "$FAKE_SHA" ] && echo "$FAKE_SHA"\n' "$T" > "$T/bin/gh"; chmod +x "$T/bin/gh"
+ghd() { PATH="$T/bin:$PATH" FAKE_SHA="$1" denied "$2"; }
+ghd "$REV1" "gh pr ready 5" && fail "gh pr ready N with a reviewed head passes"
+ghd "$(git -C "$R" rev-parse fix-1)" "gh pr ready 5" || fail "gh pr ready N with an unreviewed head must be refused"
+ghd "0123456789012345678901234567890123456789" "gh pr ready 5" || fail "gh pr ready N with an unknown head must be refused"
+ghd "" "gh pr ready 5" || fail "gh pr ready N when gh view fails must be refused"
+ghd "$REV1" "gh pr ready --repo=acme/app 5" && fail "gh pr ready --repo=x/y N passes with a reviewed head"
+grep -q -- "--repo acme/app" "$T/gh.log" || fail "--repo=x/y must reach gh pr view"
+# 6. renames: a source file moved to a .md is not docs-only
+git -C "$R" switch -q main; add src/old.ts; git -C "$R" push -q origin main
+git -C "$R" switch -q -c ren-1; mkdir -p "$R/docs"; git -C "$R" mv src/old.ts docs/old.md; git -C "$R" commit -q -m "mv"
+rec docs-only && fail "a rename from source to .md is not docs-only"
+# 7. prompt files and the planning config need both reviews
+git -C "$R" switch -q -c doc-2 main
+for f in .planning/config.json skills/x/SKILL.md CLAUDE.md AGENTS.md agents/a.md commands/c.md hooks/h.md skills/x/notes.md sub/CLAUDE.md; do
+  add "$f"; rec docs-only && fail "$f is not docs-only"; git -C "$R" reset -q --hard HEAD~1
+done
+add docs/ok.md; rec docs-only || fail "a plain docs .md is still docs-only"
+# 14. a non-main base: no change against origin/HEAD passes
+git -C "$R" switch -q -c develop main; add src/dev.ts; git -C "$R" push -q origin develop; git -C "$R" remote set-head origin develop
+git -C "$R" switch -q -c dev-same develop
+denied "git push origin dev-same" && fail "no change against a non-main base passes"
+add src/dev2.ts
+denied "git push origin dev-same" || fail "a change against a non-main base must be refused"
+denied "not json at all" && fail "garbage passes"
+echo 'garbage{' | node "$G" | grep -q deny && fail "garbage stdin passes"
+N="$T/plain"; git init -q -b main "$N" && git -C "$N" commit -q --allow-empty -m init
+denied "git push origin main" "$N" && fail "a repo without .planning is not gated"
+echo '{"neonflower":{"review_gate":false}}' > "$R/.planning/config.json"
+denied "git push origin docs-1" && fail "review_gate false turns the gate off"
+echo "review-gate self-test ok"
