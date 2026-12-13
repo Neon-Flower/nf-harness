@@ -12,6 +12,8 @@ add() { mkdir -p "$R/$(dirname "$1")"; echo x >> "$R/$1"; git -C "$R" add -A && 
 hook() { node -e 'process.stdout.write(JSON.stringify({tool_name:"Bash",cwd:process.argv[2],tool_input:{command:process.argv[1]}}))' "$1" "${2:-$R}" | node "$G"; }
 denied() { hook "$@" | grep -q '"deny"'; }
 rec() { (cd "$R" && node "$G" "$@" >/dev/null 2>&1); }
+# one clean code round and one clean final security review of the whole change, then the record
+review() { rec round code --from base --findings 0 && rec round security --from base --findings 0 && rec record "$@"; }
 
 git -C "$R" switch -q -c fix-1
 add src/app.ts
@@ -22,7 +24,8 @@ denied "env -u AI_AGENT \$(env | grep -o '^CLAUDE[A-Z_0-9]*' | sed 's/^/-u /') g
 denied "cd $R && git push origin fix-1" "$T" || fail "cd <repo> && git push without a record must be refused"
 denied "git -C $R push origin fix-1" "$T" || fail "git -C <repo> push without a record must be refused"
 rec docs-only && fail "docs-only must refuse a source change"
-rec record --code-rounds 1 --security-rounds 1 --fixed 2 || fail "record must succeed on a clean tree"
+rec record && fail "record without rounds must be refused"
+review || fail "record must succeed on a clean tree"
 denied "git push -u origin fix-1" && fail "push with a record for HEAD must pass"
 denied "gh pr ready" && fail "gh pr ready with a record must pass"
 denied "env -u AI_AGENT \$(env | grep -o '^CLAUDE[A-Z_0-9]*' | sed 's/^/-u /') git push -u origin fix-1 2>&1 | tail -5" && fail "an env -u prefixed push of a reviewed commit must pass"
@@ -31,7 +34,8 @@ denied "$(printf "git commit -q -F - <<'EOF'\nfix: bash -c git push; gh pr creat
 add src/more.ts
 denied "git push origin fix-1" || fail "a record for an older sha must not count"
 echo dirty >> "$R/src/more.ts"
-rec record --code-rounds 1 --security-rounds 1 --fixed 0 && fail "record must refuse uncommitted changes"
+rec record && fail "record must refuse uncommitted changes"
+rec round code --from base --findings 1 || fail "a round logs HEAD while its fixes are still uncommitted"
 git -C "$R" checkout -q -- src/more.ts
 denied "git push origin main" && fail "a ref with no change against the base passes"
 
@@ -55,7 +59,7 @@ GD="$(git -C "$R" rev-parse --path-format=absolute --git-common-dir)"
 N0="$T/plain0"; git init -q -b main "$N0" && git -C "$N0" commit -q --allow-empty -m init
 git -C "$R" switch -q -c rev-1 main
 add src/r.ts
-rec record --code-rounds 1 --security-rounds 1 --fixed 0 || fail "record rev-1"
+review || fail "record rev-1"
 REV1="$(git -C "$R" rev-parse HEAD)"
 # 1. --tags / --prune / --mirror do not switch the gate off
 denied "git push origin --tags fix-1" || fail "--tags plus an unreviewed branch must be refused"
@@ -184,6 +188,51 @@ git -C "$R" switch -q -c dev-same develop
 denied "git push origin dev-same" && fail "no change against a non-main base passes"
 add src/dev2.ts
 denied "git push origin dev-same" || fail "a change against a non-main base must be refused"
+
+# --- review rounds: round 1 whole change, then fix diffs only, one final security review ---
+git -C "$R" switch -q -c rounds-1 main
+add src/a.ts
+A="$(git -C "$R" rev-parse HEAD)"
+rec round code --from base --findings 2 || fail "round 1 code review of the whole change"
+add src/a-fix.ts
+B="$(git -C "$R" rev-parse HEAD)"
+rec round code --from "$A" --findings 0 || fail "fix-diff code round"
+rec record && fail "record without the final security review must be refused"
+rec round security --from "$A" --findings 0 && fail "the final security review must cover the whole change"
+rec round security --from base --findings 1 || fail "final security review"
+rec record && fail "record with security findings open must be refused"
+add src/sec-fix.ts
+rec record && fail "record of an unreviewed security fix must be refused"
+rec round code --from "$B" --findings 0 || fail "fix-diff code round after the security fix"
+rec record && fail "a security fix needs its security-fix re-check"
+rec round security-fix --from "$B" --findings 0 || fail "security-fix re-check of the fix diff"
+rec record || fail "covered rounds must record"
+denied "git push origin rounds-1" && fail "push after covered rounds must pass"
+grep -q '"from": "'"$A"'"' "$(git -C "$R" rev-parse --path-format=absolute --git-common-dir)/nf-reviews/$(git -C "$R" rev-parse HEAD).json" || fail "the record lists each round's base"
+# a gap in the fix-diff chain is refused
+add src/c1.ts; C1="$(git -C "$R" rev-parse HEAD)"; add src/c2.ts
+rec round code --from "$C1" --findings 0 || fail "round from C1"
+rec round security-fix --from "$C1" --findings 0 || fail "sec round from C1"
+rec record && fail "rounds that skip a commit (c1) must be refused"
+rec round code --from HEAD --findings 0 && fail "an empty fix diff is not a round"
+# docs-only after a record: checked against the recorded commit, not the base
+git -C "$R" switch -q -c docs-after main
+add src/d.ts; review || fail "record docs-after"
+add README.md; add .planning/x/SUMMARY.md
+denied "git push origin docs-after" && fail "docs-only commits after a record must pass"
+rec docs-only || fail "docs-only since the record must pass"
+grep -q '"after"' "$(git -C "$R" rev-parse --path-format=absolute --git-common-dir)/nf-reviews/$(git -C "$R" rev-parse HEAD).json" || fail "docs-only record names the recorded commit"
+add skills/y/SKILL.md
+denied "git push origin docs-after" || fail "a prompt file after a record needs a review"
+rec docs-only && fail "a prompt file is not docs-only"
+git -C "$R" reset -q --hard HEAD~1; add src/e.ts
+denied "git push origin docs-after" || fail "code after a record needs a fix-diff review"
+# the round cap: more than 5 fix rounds needs the owner card
+git -C "$R" switch -q -c cap-1 main
+add src/k0.ts; P="$(git -C "$R" rev-parse HEAD)"; rec round code --from base --findings 1; rec round security --from base --findings 0
+for k in 1 2 3 4 5 6; do add "src/k$k.ts"; rec round code --from "$P" --findings $((k < 6)); rec round security-fix --from "$P" --findings 0; P="$(git -C "$R" rev-parse HEAD)"; done
+rec record && fail "more than 5 fix rounds needs --owner-accepted"
+rec record --owner-accepted https://example.invalid/card || fail "owner-accepted lifts the cap"
 denied "not json at all" && fail "garbage passes"
 echo 'garbage{' | node "$G" | grep -q deny && fail "garbage stdin passes"
 N="$T/plain"; git init -q -b main "$N" && git -C "$N" commit -q --allow-empty -m init

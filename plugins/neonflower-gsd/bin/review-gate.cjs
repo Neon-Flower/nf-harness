@@ -4,8 +4,12 @@
 // Only repos with .planning/config.json are gated; neonflower.review_gate: false turns it off for a repo.
 // In a gated repo the hook fails closed: a command that looks like a push or PR but whose target it cannot tell is refused.
 //   review-gate.cjs                     PreToolUse hook on Bash (JSON on stdin): denies git push, gh pr create, gh pr ready
-//   review-gate.cjs record --code-rounds N --security-rounds N --fixed N [--owner-accepted <card link>]
-//   review-gate.cjs docs-only [--base <ref>]   only docs .md and .planning/ files changed: records "docs-only, no review"
+//   review-gate.cjs round code|security|security-fix --from base|<rev> --findings N
+//                                       logs one review round of the diff <from>..HEAD (base = merge base with the base branch)
+//   review-gate.cjs record [--owner-accepted <card link>]
+//                                       HEAD passes when the code rounds chain from the merge base to HEAD, the security rounds
+//                                       chain from one full security review (from base) to HEAD, and the last round of each found 0
+//   review-gate.cjs docs-only [--base <ref>]   only docs .md and .planning/ files changed since the last record (else the base)
 //   review-gate.cjs check [<rev>]       exit 0 when <rev> (default HEAD) may be pushed
 'use strict';
 const fs = require('fs');
@@ -50,20 +54,52 @@ const PROMPT = /(^|\/)(SKILL|CLAUDE|AGENTS)\.md$|(^|\/)(agents|commands|skills|h
 const docsFile = (f) => f !== '.planning/config.json' && !PROMPT.test(f) && (f.endsWith('.md') || f.startsWith('.planning/'));
 const recordPath = (c, sha) => path.join(git(c, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'nf-reviews', `${sha}.json`);
 
+const readJson = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return d; } };
+function recorded(c, sha) {
+  const r = readJson(recordPath(c, sha), null);
+  return Boolean(r && r.sha === sha && ((r.code_review === 'pass' && r.security_review === 'pass') || r.docs_only === true));
+}
+// The nearest ancestor of sha (after the base) with a passing record, when only docs files changed since it.
+function docsSinceRecord(c, sha) {
+  const b = base(c);
+  const revs = (git(c, 'rev-list', '--max-count=1000', sha, ...(b ? [`^${b}`] : [])) || '').split('\n').filter(Boolean).slice(1);
+  for (const r of revs) {
+    if (!recorded(c, r)) continue;
+    const files = changed(c, sha, r);
+    if (files && files.every(docsFile)) return { after: r, files };
+  }
+  return null;
+}
+
 function passes(c, sha) {
-  try {
-    const r = JSON.parse(fs.readFileSync(recordPath(c, sha), 'utf8'));
-    if (r.sha === sha && ((r.code_review === 'pass' && r.security_review === 'pass') || r.docs_only === true)) return true;
-  } catch { /* no record */ }
+  if (recorded(c, sha) || docsSinceRecord(c, sha)) return true;
   const files = changed(c, sha, base(c));
   return files != null && files.length === 0; // nothing changed against the base: nothing to review
 }
 
 function hint(sha) {
-  return `Review gate: commit ${sha.slice(0, 9)} has no passing code review + security review record. Run the Skill gsd-nf-review `
-    + '(both reviews, every finding fixed, max 3 rounds; it records the commit). A change of only docs .md and .planning/ files: '
-    + `node ${__filename} docs-only. Then run this command again.`;
+  return `Review gate: commit ${sha.slice(0, 9)} has no passing review record. Run the Skill gsd-nf-review `
+    + '(round 1 reviews the whole change, later rounds only the fix diff, one final security review; it records the commit). '
+    + `A change of only docs .md and .planning/ files (against the base or since the last record): node ${__filename} docs-only. Then run this command again.`;
 }
+
+// --- review rounds: <git common dir>/nf-reviews/rounds/<reviewed sha>.json holds the rounds that reviewed <from>..<sha> ---
+const roundsPath = (c, sha) => path.join(path.dirname(recordPath(c, sha)), 'rounds', `${sha}.json`);
+const ancestor = (c, a, b) => git(c, 'merge-base', '--is-ancestor', a, b) !== null;
+// Walk back from sha (round already checked each from is older): fix rounds (fixKind) link to.from, until a round of fullKind starts at or before the merge base mb.
+function chain(c, sha, mb, fullKind, fixKind) {
+  const out = []; let at = sha;
+  for (let n = 0; n < 100; n++) {
+    const es = readJson(roundsPath(c, at), []);
+    const full = es.filter((e) => e.kind === fullKind && ancestor(c, e.from, mb)).pop();
+    if (full) return [full, ...out];
+    const fix = es.filter((e) => e.kind === fixKind).pop();
+    if (!fix) return null;
+    out.unshift(fix); at = fix.from;
+  }
+  return null;
+}
+const MAX_FIX_ROUNDS = 5;
 const PLAIN = (why) => `Review gate: ${why}. Say the push plainly in its own command: git push origin <branch> (or gh pr create / gh pr ready from the branch's folder).`;
 
 // --- command parsing ---
@@ -285,20 +321,47 @@ function cli(argv) {
   const sha = git(c, 'rev-parse', 'HEAD');
   if (!sha) { console.error('review gate: not a git repo'); return 2; }
   if (argv[0] === 'check') { const s = git(c, 'rev-parse', '--verify', '--quiet', `${argv[1] || 'HEAD'}^{commit}`); return s && passes(c, s) ? 0 : 1; }
-  if (argv[0] !== 'record' && argv[0] !== 'docs-only') { console.error('usage: review-gate.cjs record|docs-only|check (see the header)'); return 2; }
-  if (git(c, 'status', '--porcelain', '--untracked-files=no')) { console.error('review gate: uncommitted changes. Commit the review fixes first; a record covers one commit.'); return 1; }
+  if (!['record', 'docs-only', 'round'].includes(argv[0])) { console.error('usage: review-gate.cjs round|record|docs-only|check (see the header)'); return 2; }
+  // a round logs the review of HEAD; its fixes may already sit uncommitted in the tree (code-review --fix)
+  if (argv[0] !== 'round' && git(c, 'status', '--porcelain', '--untracked-files=no')) { console.error('review gate: uncommitted changes. Commit the review fixes first; a record covers one commit.'); return 1; }
+  const b = base(c, opt('--base'));
   if (argv[0] === 'docs-only') {
-    const files = changed(c, sha, base(c, opt('--base')));
+    const since = docsSinceRecord(c, sha);
+    if (since) { write(c, sha, { docs_only: true, after: since.after, note: `docs-only since the record of ${since.after.slice(0, 9)}, no review`, files: since.files }); return 0; }
+    const files = changed(c, sha, b);
     if (files == null) { console.error('review gate: no base branch found (origin/HEAD, origin/main, origin/master). Pass --base <ref>.'); return 1; }
     const bad = files.filter((f) => !docsFile(f));
     if (bad.length) { console.error(`review gate: not docs-only, these need both reviews: ${bad.join(', ')}`); return 1; }
     write(c, sha, { docs_only: true, note: 'docs-only, no review', files });
     return 0;
   }
-  const n = (k, min) => { const v = Number(opt(k)); return Number.isInteger(v) && v >= min ? v : NaN; };
-  const rec = { code_review: 'pass', security_review: 'pass', code_rounds: n('--code-rounds', 1), security_rounds: n('--security-rounds', 1), findings_fixed: n('--fixed', 0) };
-  if ([rec.code_rounds, rec.security_rounds, rec.findings_fixed].some(Number.isNaN)) { console.error('review gate: need --code-rounds N --security-rounds N (1+) and --fixed N (0+)'); return 2; }
-  if ((rec.code_rounds > 3 || rec.security_rounds > 3) && !opt('--owner-accepted')) { console.error('review gate: more than 3 rounds needs the owner decision card link (--owner-accepted <link>)'); return 1; }
+  const mb = b && git(c, 'merge-base', b, sha);
+  if (!mb) { console.error('review gate: no base branch found (origin/HEAD, origin/main, origin/master). Pass --base <ref>.'); return 1; }
+  if (argv[0] === 'round') {
+    const kind = argv[1]; const findings = Number(opt('--findings')); const f = opt('--from');
+    if (!['code', 'security', 'security-fix'].includes(kind) || !f || !Number.isInteger(findings) || findings < 0) {
+      console.error('review gate: usage: round code|security|security-fix --from base|<rev> --findings N (0+)'); return 2;
+    }
+    const from = f === 'base' ? mb : git(c, 'rev-parse', '--verify', '--quiet', `${f}^{commit}`);
+    if (!from || from === sha || !ancestor(c, from, sha)) { console.error(`review gate: --from ${f} must be an older commit of this branch (or base)`); return 1; }
+    if (kind === 'security' && !ancestor(c, from, mb)) { console.error('review gate: the final security review covers the whole change: --from base'); return 1; }
+    const p = roundsPath(c, sha);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, JSON.stringify([...readJson(p, []), { kind, from, to: sha, findings, date: new Date().toISOString() }], null, 2) + '\n');
+    console.log(`review gate: ${kind} round ${from.slice(0, 9)}..${sha.slice(0, 9)}, ${findings} findings`);
+    return 0;
+  }
+  const code = chain(c, sha, mb, 'code', 'code');
+  const sec = chain(c, sha, mb, 'security', 'security-fix');
+  const gap = !code ? 'the code review rounds do not cover every commit from the merge base to HEAD (round code --from base, then --from <last reviewed commit>)'
+    : !sec ? 'no final security review (round security --from base) with every later fix re-checked (round security-fix --from <last reviewed commit>)'
+      : code[code.length - 1].findings || sec[sec.length - 1].findings ? 'the last round on HEAD has findings: fix them, commit, review the fix diff' : null;
+  if (gap) { console.error(`review gate: ${gap}.`); return 1; }
+  if (Math.max(code.length, sec.length) - 1 > MAX_FIX_ROUNDS && !opt('--owner-accepted')) {
+    console.error(`review gate: more than ${MAX_FIX_ROUNDS} fix rounds needs the owner decision card link (--owner-accepted <link>)`); return 1;
+  }
+  const rec = { code_review: 'pass', security_review: 'pass', code_rounds: code.length, security_rounds: sec.length,
+    findings_fixed: [...code, ...sec].reduce((n, e) => n + e.findings, 0), base: mb, rounds: [...code, ...sec].map(({ kind, from, to, findings }) => ({ kind, from, to, findings })) };
   if (opt('--owner-accepted')) rec.owner_accepted = opt('--owner-accepted');
   write(c, sha, { ...rec, note: 'code review + security review passed' });
   return 0;
