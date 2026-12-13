@@ -190,6 +190,7 @@ add src/s.ts; S0="$(git -C "$R" rev-parse HEAD)"; review || fail "record sync-1"
 mainadd src/m1.ts sync-1
 git -C "$R" merge -q --no-edit origin/main
 denied "git push origin sync-1" && fail "a clean merge of the base after a record must pass"
+denied "GIT_DIR=$GD git push origin sync-1" "$T" && fail "a clean base merge passes with GIT_DIR too (9)"
 [ -z "$(fd "$S0")" ] || fail "fix diff after a clean base merge must be empty"
 add src/s-fix.ts; F1="$(git -C "$R" rev-parse HEAD)"
 rec round code --from "$S0" --findings 0 || fail "round after a sync"
@@ -205,6 +206,35 @@ git -C "$R" switch -q main; echo main > "$R/src/shared.ts"; git -C "$R" add -A; 
 git -C "$R" merge -q --no-edit origin/main >/dev/null 2>&1; echo resolved > "$R/src/shared.ts"; git -C "$R" add -A; git -C "$R" commit -q --no-edit
 denied "git push origin sync-1" || fail "a merge with a conflict resolution must be refused"
 [ "$(fd "$S1")" = "src/shared.ts" ] || fail "the fix diff holds the conflict resolution: $(fd "$S1")"
+# --- independent review fixes ---
+# 1. --base may only widen the review
+git -C "$R" switch -q -c base-1 main
+add src/evil.js; add src/ok.js
+rec round code --from base --base HEAD~1 --findings 0 && fail "--base after the merge base must be refused (1)"
+rec record --base HEAD~1 && fail "record --base after the merge base must be refused (1)"
+rec docs-only --base HEAD~1 && fail "docs-only --base after the merge base must be refused (1)"
+rec round code --from base --base main~1 --findings 0 || fail "--base before the merge base widens the review and passes"
+# 2. prompts and scripts are not docs after a record
+git -C "$R" switch -q -c prompts-1 main
+printf 'See @docs/imported.md\n' > "$R/CLAUDE.md"; echo '{"neonflower":{"review_prompt_paths":["docs/prompts"]}}' > "$R/.planning/config.json"
+echo '*.js -diff' > "$R/.gitattributes"; git -C "$R" add -A; git -C "$R" commit -q -m setup
+review || fail "record prompts-1"
+for f in fragments/x.md CLAUDE.local.md .claude/rules/a.md .planning/run.sh .planning/security-checklist.md templates/security-checklist.md docs/imported.md docs/prompts/a.md GEMINI.md .github/copilot.md; do
+  add "$f"; denied "git push origin prompts-1" || fail "$f after a record needs a review (2)"; rec docs-only && fail "$f is not docs-only (2)"; git -C "$R" reset -q --hard HEAD~1
+done
+add docs/plain.md; denied "git push origin prompts-1" && fail "a plain docs .md after a record passes"
+git -C "$R" reset -q --hard HEAD~1
+# 3 and 5. fix-diff prints big diffs and does not hide -diff or binary files
+P2="$(git -C "$R" rev-parse HEAD)"
+add src/hidden.js; head -c 2000000 /dev/zero | tr '\0' 'a' | fold -w 100 > "$R/big.txt"; printf 'a\0b' > "$R/blob.bin"; git -C "$R" add -A; git -C "$R" commit -q -m big
+git -C "$R" config diff.external true
+FD="$(cd "$R" && node "$G" fix-diff --from "$P2")" || fail "fix-diff of a big diff must succeed (3)"
+git -C "$R" config --unset diff.external
+[ "${#FD}" -gt 1048576 ] || fail "fix-diff must print a diff over 1 MiB (3)"
+printf '%s' "$FD" | grep -q '^+x$' || fail "fix-diff must show a -diff file as text (5)"
+printf '%s' "$FD" | grep -q 'Binary file changed (review it by hand): blob.bin' || fail "fix-diff lists real binary files (5)"
+(cd "$R" && node "$G" fix-diff --from nosuch >/dev/null 2>&1) && fail "fix-diff with a bad --from must exit non-zero (3)"
+echo '{}' > "$R/.planning/config.json"; rm -f "$R/.gitattributes"; git -C "$R" add -A; git -C "$R" commit -q -m reset-config
 # 14. a non-main base: no change against origin/HEAD passes
 git -C "$R" switch -q -c develop main; add src/dev.ts; git -C "$R" push -q origin develop; git -C "$R" remote set-head origin develop
 git -C "$R" switch -q -c dev-same develop
@@ -252,8 +282,12 @@ git -C "$R" reset -q --hard HEAD~1; add src/e.ts
 denied "git push origin docs-after" || fail "code after a record needs a fix-diff review"
 # the round cap: more than 5 fix rounds needs the owner card
 git -C "$R" switch -q -c cap-1 main
-add src/k0.ts; P="$(git -C "$R" rev-parse HEAD)"; rec round code --from base --findings 1; rec round security --from base --findings 0
-for k in 1 2 3 4 5 6; do add "src/k$k.ts"; rec round code --from "$P" --findings $((k < 6)); rec round security-fix --from "$P" --findings 0; P="$(git -C "$R" rev-parse HEAD)"; done
+add src/k0.ts; P="$(git -C "$R" rev-parse HEAD)"; rec round code --from base --findings 1
+rec round security --from base --findings 0 || fail "an early security round is logged"
+for k in 1 2 3 4 5 6; do add "src/k$k.ts"; rec round code --from "$P" --findings $((k < 6)); P="$(git -C "$R" rev-parse HEAD)"; done
+rec round security-fix --from "$(git -C "$R" rev-parse HEAD~6)" --findings 0
+rec record && fail "a security review before the last code round with findings is not the final one (10)"
+rec round security --from base --findings 0 || fail "final security round"
 rec record && fail "more than 5 fix rounds needs --owner-accepted"
 rec record --owner-accepted https://example.invalid/card || fail "owner-accepted lifts the cap"
 denied "not json at all" && fail "garbage passes"

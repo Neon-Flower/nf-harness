@@ -93,10 +93,15 @@
       "default": true,
       "description": "Block /gsd-ship until nf-ship's local checks passed on the current commit."
     },
+    "neonflower.review_prompt_paths": {
+      "type": "string",
+      "default": "",
+      "description": "Per repo: more paths (folders or files) that agents load as prompts; a change there needs both reviews, never docs-only (bin/review-gate.cjs). JSON list or comma-separated."
+    },
     "neonflower.review_gate": {
       "type": "boolean",
       "default": true,
-      "description": "Refuse git push, gh pr create and gh pr ready until a code review and a security review are recorded for the commit (skill nf-review, bin/review-gate.cjs). Only .md and .planning/ changes pass with a docs-only record."
+      "description": "Refuse git push, gh pr create and gh pr ready until a code review and a security review are recorded for the commit (skill nf-review, bin/review-gate.cjs). Only docs .md changes (not prompt files) pass with a docs-only record."
     },
     "neonflower.linked_repos": {
       "type": "string",

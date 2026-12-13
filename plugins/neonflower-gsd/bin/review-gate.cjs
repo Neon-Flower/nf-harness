@@ -20,17 +20,23 @@ const path = require('path');
 const os = require('os');
 const { execFileSync } = require('child_process');
 
+const envFor = (gd) => (gd ? { ...process.env, GIT_DIR: gd } : process.env);
 const run = (cmd, args, cwd, gd) => {
   try {
-    return execFileSync(cmd, args, { cwd, env: gd ? { ...process.env, GIT_DIR: gd } : process.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 }).trim();
+    return execFileSync(cmd, args, { cwd, env: envFor(gd), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 }).trim();
   } catch { return null; }
 };
 // c = { dir, gd }: the folder, and the git dir when the command names one (--git-dir, GIT_DIR)
 const git = (c, ...a) => run('git', a, c.dir, c.gd);
+// Big output (a fix diff, a blob): no timeout, 1 GiB buffer; { status, out } with out a Buffer, or null when git did not run.
+function gitBig(c, args, ok = [0]) {
+  try { return { status: 0, out: execFileSync('git', args, { cwd: c.dir, env: envFor(c.gd), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 30 }) }; } catch (e) { return ok.includes(e.status) && e.stdout ? { status: e.status, out: e.stdout } : null; }
+}
 const exists = (c, ref) => git(c, 'show-ref', '--verify', '--quiet', ref) !== null;
 
+const topOf = (c) => (c.gd ? (path.basename(c.gd) === '.git' ? path.dirname(c.gd) : null) : git(c, 'rev-parse', '--show-toplevel'));
 function gated(c) {
-  const top = c.gd ? (path.basename(c.gd) === '.git' ? path.dirname(c.gd) : null) : git(c, 'rev-parse', '--show-toplevel');
+  const top = topOf(c);
   if (!top) return Boolean(c.gd); // an unusual git dir: fail closed
   const cfg = path.join(top, '.planning', 'config.json');
   if (!fs.existsSync(cfg)) return false;
@@ -52,9 +58,31 @@ function changed(c, sha, b) {
   const out = b && git(c, 'diff', '--no-renames', '--name-only', `${b}...${sha}`);
   return out == null ? null : out.split('\n').filter(Boolean);
 }
-// Prompt files are code for the agents that load them: they need both reviews.
-const PROMPT = /(^|\/)(SKILL|CLAUDE|AGENTS)\.md$|(^|\/)(agents|commands|skills|hooks)\/.*\.md$/;
-const docsFile = (f) => f !== '.planning/config.json' && !PROMPT.test(f) && (f.endsWith('.md') || f.startsWith('.planning/'));
+// Prompt files are code for the agents that load them: they need both reviews. Docs = any other .md file.
+const PROMPT = /(^|\/)((SKILL|AGENTS|GEMINI)\.md|CLAUDE[^/]*\.md|security-checklist\.md)$|(^|\/)(agents|commands|skills|hooks|fragments|templates|prompts|rules|workflows|references)\/|^\.(claude|github)\//;
+// The docs test for this repo: also refuses the repo's neonflower.review_prompt_paths and files that a prompt file imports (@path).
+function docsCheck(c) {
+  const top = topOf(c) || c.dir;
+  let j = {}; try { j = JSON.parse(fs.readFileSync(path.join(top, '.planning', 'config.json'), 'utf8')); } catch { /* none */ }
+  let extra = (j.neonflower || {}).review_prompt_paths || j['neonflower.review_prompt_paths'] || [];
+  if (typeof extra === 'string') extra = extra.split(',');
+  extra = extra.map((x) => String(x).trim().replace(/^\.\//, '')).filter(Boolean);
+  const imported = new Set();
+  let todo = (git(c, 'ls-files') || '').split('\n').filter((f) => PROMPT.test(f) && f.endsWith('.md'));
+  for (let depth = 0; depth < 5 && todo.length; depth++) {
+    const next = [];
+    for (const f of todo) {
+      let text = ''; try { text = fs.readFileSync(path.join(top, f), 'utf8'); } catch { continue; }
+      for (const m of text.matchAll(/(?:^|\s)@([^\s`'"()]+)/g)) {
+        if (m[1].startsWith('~')) continue;
+        const r = path.relative(top, path.resolve(top, path.isAbsolute(m[1]) ? m[1] : path.join(path.dirname(f), m[1])));
+        if (!r.startsWith('..') && !imported.has(r)) { imported.add(r); next.push(r); }
+      }
+    }
+    todo = next;
+  }
+  return (f) => f.endsWith('.md') && !PROMPT.test(f) && !imported.has(f) && !extra.some((x) => f === x || f.startsWith(x.endsWith('/') ? x : `${x}/`));
+}
 const recordPath = (c, sha) => path.join(git(c, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'nf-reviews', `${sha}.json`);
 
 const readJson = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return d; } };
@@ -67,9 +95,8 @@ function recorded(c, sha) {
 function syncedTree(c, from, sha) {
   const b = base(c); const mb = b && git(c, 'merge-base', b, sha);
   if (!mb || ancestor(c, mb, from)) return from;
-  let out;
-  try { out = execFileSync('git', ['merge-tree', '--write-tree', from, mb], { cwd: c.dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 }); } catch (e) { out = e.status === 1 ? String(e.stdout || '') : ''; }
-  return out.split('\n')[0].trim() || null;
+  const r = gitBig(c, ['merge-tree', '--write-tree', from, mb], [0, 1]); // 1 = conflicts, the tree keeps the markers
+  return (r && String(r.out).split('\n')[0].trim()) || null;
 }
 function fixFiles(c, from, sha) {
   const t = syncedTree(c, from, sha);
@@ -78,12 +105,12 @@ function fixFiles(c, from, sha) {
 }
 // The nearest ancestor of sha (after the base) with a passing record, when only docs files changed since it.
 function docsSinceRecord(c, sha) {
-  const b = base(c);
+  const b = base(c); const docs = docsCheck(c);
   const revs = (git(c, 'rev-list', '--max-count=1000', sha, ...(b ? [`^${b}`] : [])) || '').split('\n').filter(Boolean).slice(1);
   for (const r of revs) {
     if (!recorded(c, r)) continue;
     const files = fixFiles(c, r, sha);
-    if (files && files.every(docsFile)) return { after: r, files };
+    if (files && files.every(docs)) return { after: r, files };
   }
   return null;
 }
@@ -97,7 +124,7 @@ function passes(c, sha) {
 function hint(sha) {
   return `Review gate: commit ${sha.slice(0, 9)} has no passing review record. Run the Skill gsd-nf-review `
     + '(round 1 reviews the whole change, later rounds only the fix diff, one final security review; it records the commit). '
-    + `A change of only docs .md and .planning/ files (against the base or since the last record): node ${__filename} docs-only. Then run this command again.`;
+    + `A change of only docs .md files, not prompt files (against the base or since the last record): node ${__filename} docs-only. Then run this command again.`;
 }
 
 // --- review rounds: <git common dir>/nf-reviews/rounds/<reviewed sha>.json holds the rounds that reviewed <from>..<sha> ---
@@ -342,19 +369,37 @@ function cli(argv) {
     const from = git(c, 'rev-parse', '--verify', '--quiet', `${opt('--from') || ''}^{commit}`);
     const t = from && syncedTree(c, from, sha);
     if (!t) { console.error('review gate: usage: fix-diff --from <last reviewed commit>'); return 2; }
-    process.stdout.write(`${git(c, 'diff', t, sha, ...(argv.includes('--name-only') ? ['--name-only'] : []))}\n`);
+    const files = fixFiles(c, from, sha);
+    if (files == null) { console.error('review gate: git diff failed'); return 1; }
+    // process.exit() cuts an async stdout pipe after 64 KiB: write synchronously
+    const out = (x) => { const buf = Buffer.from(x); for (let o = 0; o < buf.length;) { try { o += fs.writeSync(1, buf, o); } catch (e) { if (e.code !== 'EAGAIN') throw e; } } };
+    if (argv.includes('--name-only')) { out(files.map((f) => `${f}\n`).join('')); return 0; }
+    // .gitattributes -diff, diff.external and textconv must not hide a change: plain text diff; real binaries (a NUL byte) by name
+    const bin = files.filter((f) => [t, sha].some((r) => { const b = gitBig(c, ['cat-file', 'blob', `${r}:${f}`]); return b && b.out.subarray(0, 8000).includes(0); }));
+    const text = files.filter((f) => !bin.includes(f));
+    if (text.length) {
+      const d = gitBig(c, ['diff', '--no-renames', '--text', '--no-ext-diff', '--no-textconv', t, sha, '--', ...text.map((f) => `:(literal)${f}`)]);
+      if (!d) { console.error('review gate: git diff failed'); return 1; }
+      out(d.out);
+    }
+    for (const f of bin) out(`Binary file changed (review it by hand): ${f}\n`);
     return 0;
   }
   if (!['record', 'docs-only', 'round'].includes(argv[0])) { console.error('usage: review-gate.cjs round|record|docs-only|check (see the header)'); return 2; }
   // a round logs the review of HEAD; its fixes may already sit uncommitted in the tree (code-review --fix)
   if (argv[0] !== 'round' && git(c, 'status', '--porcelain', '--untracked-files=no')) { console.error('review gate: uncommitted changes. Commit the review fixes first; a record covers one commit.'); return 1; }
-  const b = base(c, opt('--base'));
+  const def = base(c); const b = base(c, opt('--base'));
+  // --base may only widen the review: it must be at or before the merge base with the default base
+  const defMb = def && git(c, 'merge-base', def, sha);
+  if (opt('--base') && def && !(defMb && git(c, 'rev-parse', '--verify', '--quiet', `${opt('--base')}^{commit}`) && ancestor(c, opt('--base'), defMb))) {
+    console.error(`review gate: --base ${opt('--base')} must be at or before the merge base with ${def}`); return 1;
+  }
   if (argv[0] === 'docs-only') {
     const since = docsSinceRecord(c, sha);
     if (since) { write(c, sha, { docs_only: true, after: since.after, note: `docs-only since the record of ${since.after.slice(0, 9)}, no review`, files: since.files }); return 0; }
     const files = changed(c, sha, b);
     if (files == null) { console.error('review gate: no base branch found (origin/HEAD, origin/main, origin/master). Pass --base <ref>.'); return 1; }
-    const bad = files.filter((f) => !docsFile(f));
+    const docs = docsCheck(c); const bad = files.filter((f) => !docs(f));
     if (bad.length) { console.error(`review gate: not docs-only, these need both reviews: ${bad.join(', ')}`); return 1; }
     write(c, sha, { docs_only: true, note: 'docs-only, no review', files });
     return 0;
@@ -379,7 +424,8 @@ function cli(argv) {
   const sec = chain(c, sha, mb, 'security', 'security-fix');
   const gap = !code ? 'the code review rounds do not cover every commit from the merge base to HEAD (round code --from base, then --from <last reviewed commit>)'
     : !sec ? 'no final security review (round security --from base) with every later fix re-checked (round security-fix --from <last reviewed commit>)'
-      : code[code.length - 1].findings || sec[sec.length - 1].findings ? 'the last round on HEAD has findings: fix them, commit, review the fix diff' : null;
+      : code[code.length - 1].findings || sec[sec.length - 1].findings ? 'the last round on HEAD has findings: fix them, commit, review the fix diff'
+        : code.some((e) => e.findings && !ancestor(c, e.to, sec[0].to)) ? 'the security review ran before the last code round with findings: run it again (round security --from base) when no code blockers are open' : null;
   if (gap) { console.error(`review gate: ${gap}.`); return 1; }
   if (Math.max(code.length, sec.length) - 1 > MAX_FIX_ROUNDS && !opt('--owner-accepted')) {
     console.error(`review gate: more than ${MAX_FIX_ROUNDS} fix rounds needs the owner decision card link (--owner-accepted <link>)`); return 1;
