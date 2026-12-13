@@ -1,6 +1,6 @@
 ---
 name: nf-ship
-description: Ship ALL work of a GSD phase across every repo it touched – per repo docs updated (NN-DOCS.md gate), simplify, code review and security review with every finding fixed, local checks green; then one PR per repo (this repo through /gsd-ship), all linked; watch every PR's CI and fix until green; then ask whether to merge. Use for "/nf-ship N", "ship phase N", "ship it".
+description: Ship ALL work of a GSD phase across every repo it touched – per repo docs updated (NN-DOCS.md gate), simplify, code review and one final security review with every finding fixed, local checks green; then one PR per repo (this repo through /gsd-ship), all linked; watch every PR's CI and fix until green; then ask whether to merge. Use for "/nf-ship N", "ship phase N", "ship it".
 argument-hint: "<phase number>"
 ---
 
@@ -50,7 +50,7 @@ Exit 1 prints each missing piece (no UX record for a UI diff, a fail row, an unk
 Run the Skill `simplify` on this branch's changes (`git diff <base>...HEAD`). If files changed, commit: `refactor(N): simplify`.
 
 ## 3. Code review and security review – fix all findings
-Run the Skill `gsd-nf-review` with args `<base>`: each round runs the `code-review` skill (`high --fix --max-findings all <branch>`) and the `security-review` skill plus a fresh check against the Neon Flower security checklist, fixes every finding (`fix(N): review findings`), until a round finds nothing, at most 3 rounds. If findings remain after round 3, do not ship: it asks with one decision card (fix by hand / accept and ship / stop). It ends by recording the reviewed commit; `bin/review-gate.cjs` refuses `git push`, `gh pr create` and `gh pr ready` without that record. Any commit after the record (step 4 formatter or fix, step 6 CI fix) needs one more review round and a new record before its push.
+Run the Skill `gsd-nf-review` with args `<base>`: round 1 runs the `code-review` skill (`high --fix --max-findings all <branch>`) on the whole change; after each fix (`fix(N): review findings`) the next round reviews only the fix diff, until a round finds nothing. Then one final security review (the `security-review` skill plus a fresh check against the Neon Flower security checklist) of the whole change; its fixes get a fix-diff code review and a fix-diff security re-check. More than 5 fix rounds: do not ship; it asks with one decision card (fix by hand / accept and ship / stop). It ends by recording the reviewed commit; `bin/review-gate.cjs` refuses `git push`, `gh pr create` and `gh pr ready` without that record. Any code commit after the record (step 4 formatter or fix, step 6 CI fix) needs one fix-diff round (code and security re-check) and a new record before its push. A docs-only commit after the record needs nothing.
 
 ## 4. Local checks
 ```bash
@@ -75,7 +75,7 @@ Watch all PRs at once, in the background when the session supports it; it can ta
 ```bash
 gh pr checks <n> --repo <owner/name> --watch --interval 30
 ```
-- A check fails: read the log (`gh run view <run-id> --repo <owner/name> --log-failed`), fix it in that repo, run step 4 there, commit (`fix(N): ci <check name>`), run one `gsd-nf-review` round on it (the review gate needs a record for the new commit), push. Collect every failure of a round first and push each repo once per round: CI minutes are limited. At most 3 rounds, then stop and report each failing check with a one-line cause.
+- A check fails: read the log (`gh run view <run-id> --repo <owner/name> --log-failed`), fix it in that repo, run step 4 there, commit (`fix(N): ci <check name>`), run one `gsd-nf-review` fix-diff round on it (code review and security re-check of that diff only; the review gate needs a record for the new commit), push. Collect every failure of a round first and push each repo once per round: CI minutes are limited. At most 3 rounds, then stop and report each failing check with a one-line cause.
 - A failure that needs another PR of this phase merged first (CI builds against the other repo's main): do not change code. Note the order and continue.
 - A failure that is not the code (missing secret, quota, outage, flaky infrastructure): do not change code; tell the user in one line.
 
