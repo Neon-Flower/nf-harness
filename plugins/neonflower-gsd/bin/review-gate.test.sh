@@ -182,6 +182,29 @@ for f in .planning/config.json skills/x/SKILL.md CLAUDE.md AGENTS.md agents/a.md
   add "$f"; rec docs-only && fail "$f is not docs-only"; git -C "$R" reset -q --hard HEAD~1
 done
 add docs/ok.md; rec docs-only || fail "a plain docs .md is still docs-only"
+# --- base syncs: a merge of the base adds no code to review; a conflict resolution does ---
+fd() { (cd "$R" && node "$G" fix-diff --name-only --from "$1"); }
+mainadd() { git -C "$R" switch -q main; add "$1"; git -C "$R" push -q origin main; git -C "$R" fetch -q origin; git -C "$R" switch -q "$2"; }
+git -C "$R" switch -q -c sync-1 main
+add src/s.ts; S0="$(git -C "$R" rev-parse HEAD)"; review || fail "record sync-1"
+mainadd src/m1.ts sync-1
+git -C "$R" merge -q --no-edit origin/main
+denied "git push origin sync-1" && fail "a clean merge of the base after a record must pass"
+[ -z "$(fd "$S0")" ] || fail "fix diff after a clean base merge must be empty"
+add src/s-fix.ts; F1="$(git -C "$R" rev-parse HEAD)"
+rec round code --from "$S0" --findings 0 || fail "round after a sync"
+mainadd src/m2.ts sync-1
+git -C "$R" merge -q --no-edit origin/main
+add src/s-fix2.ts
+[ "$(fd "$S0" | tr '\n' ' ')" = "src/s-fix.ts src/s-fix2.ts " ] || fail "fix diff after a round and a base merge must hold only the branch's own files: $(fd "$S0")"
+rec round code --from "$F1" --findings 0 && rec round security-fix --from "$S0" --findings 0 || fail "sync rounds"
+rec record || fail "rounds across base merges must record"
+# conflict resolution in the merge commit is code to review
+add src/shared.ts; review || fail "record before the conflict"; S1="$(git -C "$R" rev-parse HEAD)"
+git -C "$R" switch -q main; echo main > "$R/src/shared.ts"; git -C "$R" add -A; git -C "$R" commit -q -m main-shared; git -C "$R" push -q origin main; git -C "$R" fetch -q origin; git -C "$R" switch -q sync-1
+git -C "$R" merge -q --no-edit origin/main >/dev/null 2>&1; echo resolved > "$R/src/shared.ts"; git -C "$R" add -A; git -C "$R" commit -q --no-edit
+denied "git push origin sync-1" || fail "a merge with a conflict resolution must be refused"
+[ "$(fd "$S1")" = "src/shared.ts" ] || fail "the fix diff holds the conflict resolution: $(fd "$S1")"
 # 14. a non-main base: no change against origin/HEAD passes
 git -C "$R" switch -q -c develop main; add src/dev.ts; git -C "$R" push -q origin develop; git -C "$R" remote set-head origin develop
 git -C "$R" switch -q -c dev-same develop

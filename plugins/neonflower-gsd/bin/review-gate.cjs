@@ -6,6 +6,9 @@
 //   review-gate.cjs                     PreToolUse hook on Bash (JSON on stdin): denies git push, gh pr create, gh pr ready
 //   review-gate.cjs round code|security|security-fix --from base|<rev> --findings N
 //                                       logs one review round of the diff <from>..HEAD (base = merge base with the base branch)
+//   review-gate.cjs fix-diff --from <rev> [--name-only]
+//                                       the diff a fix round reviews: <rev>..HEAD without base changes merged in since <rev>
+//                                       (a conflict resolution stays in it)
 //   review-gate.cjs record [--owner-accepted <card link>]
 //                                       HEAD passes when the code rounds chain from the merge base to HEAD, the security rounds
 //                                       chain from one full security review (from base) to HEAD, and the last round of each found 0
@@ -59,13 +62,27 @@ function recorded(c, sha) {
   const r = readJson(recordPath(c, sha), null);
   return Boolean(r && r.sha === sha && ((r.code_review === 'pass' && r.security_review === 'pass') || r.docs_only === true));
 }
+// The tree of <from> with the base changes that <sha> merged in since then (git merge-tree; conflicts stay as markers).
+// A diff from it to <sha> holds only this branch's own changes since <from>: a base sync drops out, a conflict resolution stays.
+function syncedTree(c, from, sha) {
+  const b = base(c); const mb = b && git(c, 'merge-base', b, sha);
+  if (!mb || ancestor(c, mb, from)) return from;
+  let out;
+  try { out = execFileSync('git', ['merge-tree', '--write-tree', from, mb], { cwd: c.dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 }); } catch (e) { out = e.status === 1 ? String(e.stdout || '') : ''; }
+  return out.split('\n')[0].trim() || null;
+}
+function fixFiles(c, from, sha) {
+  const t = syncedTree(c, from, sha);
+  const out = t && git(c, 'diff', '--no-renames', '--name-only', t, sha);
+  return out == null ? null : out.split('\n').filter(Boolean);
+}
 // The nearest ancestor of sha (after the base) with a passing record, when only docs files changed since it.
 function docsSinceRecord(c, sha) {
   const b = base(c);
   const revs = (git(c, 'rev-list', '--max-count=1000', sha, ...(b ? [`^${b}`] : [])) || '').split('\n').filter(Boolean).slice(1);
   for (const r of revs) {
     if (!recorded(c, r)) continue;
-    const files = changed(c, sha, r);
+    const files = fixFiles(c, r, sha);
     if (files && files.every(docsFile)) return { after: r, files };
   }
   return null;
@@ -321,6 +338,13 @@ function cli(argv) {
   const sha = git(c, 'rev-parse', 'HEAD');
   if (!sha) { console.error('review gate: not a git repo'); return 2; }
   if (argv[0] === 'check') { const s = git(c, 'rev-parse', '--verify', '--quiet', `${argv[1] || 'HEAD'}^{commit}`); return s && passes(c, s) ? 0 : 1; }
+  if (argv[0] === 'fix-diff') {
+    const from = git(c, 'rev-parse', '--verify', '--quiet', `${opt('--from') || ''}^{commit}`);
+    const t = from && syncedTree(c, from, sha);
+    if (!t) { console.error('review gate: usage: fix-diff --from <last reviewed commit>'); return 2; }
+    process.stdout.write(`${git(c, 'diff', t, sha, ...(argv.includes('--name-only') ? ['--name-only'] : []))}\n`);
+    return 0;
+  }
   if (!['record', 'docs-only', 'round'].includes(argv[0])) { console.error('usage: review-gate.cjs round|record|docs-only|check (see the header)'); return 2; }
   // a round logs the review of HEAD; its fixes may already sit uncommitted in the tree (code-review --fix)
   if (argv[0] !== 'round' && git(c, 'status', '--porcelain', '--untracked-files=no')) { console.error('review gate: uncommitted changes. Commit the review fixes first; a record covers one commit.'); return 1; }
