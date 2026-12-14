@@ -42,6 +42,8 @@ denied "git push origin main" && fail "a ref with no change against the base pas
 git -C "$R" switch -q -c docs-1 main
 add README.md
 add .planning/quick/1-x/SUMMARY.md
+add .planning/workstreams/w/state.json
+add .planning/quick/1-x/shot.png
 denied "git push origin docs-1" || fail "docs-only branch still needs its docs-only record"
 rec docs-only || fail "docs-only must pass for only .md and .planning/ files"
 denied "git push origin docs-1" && fail "docs-only record must let the push pass"
@@ -178,7 +180,7 @@ git -C "$R" switch -q -c ren-1; mkdir -p "$R/docs"; git -C "$R" mv src/old.ts do
 rec docs-only && fail "a rename from source to .md is not docs-only"
 # 7. prompt files and the planning config need both reviews
 git -C "$R" switch -q -c doc-2 main
-for f in .planning/config.json skills/x/SKILL.md CLAUDE.md AGENTS.md agents/a.md commands/c.md hooks/h.md skills/x/notes.md sub/CLAUDE.md; do
+for f in .planning/config.json .planning/workstreams/w/config.json skills/x/SKILL.md CLAUDE.md AGENTS.md agents/a.md commands/c.md hooks/h.md skills/x/notes.md sub/CLAUDE.md; do
   add "$f"; rec docs-only && fail "$f is not docs-only"; git -C "$R" reset -q --hard HEAD~1
 done
 add docs/ok.md; rec docs-only || fail "a plain docs .md is still docs-only"
@@ -290,6 +292,13 @@ rec record && fail "a security review before the last code round with findings i
 rec round security --from base --findings 0 || fail "final security round"
 rec record && fail "more than 5 fix rounds needs --owner-accepted"
 rec record --owner-accepted https://example.invalid/card || fail "owner-accepted lifts the cap"
+# new work after a clean round starts a new loop: its rounds do not add to the fix-round count
+git -C "$R" switch -q -c cap-2 main
+add src/m0.ts; P="$(git -C "$R" rev-parse HEAD)"; rec round code --from base --findings 2
+for k in 1 2 3 4; do add "src/m$k.ts"; rec round code --from "$P" --findings $((k < 4)); P="$(git -C "$R" rev-parse HEAD)"; done
+for k in 5 6 7; do add "src/m$k.ts"; rec round code --from "$P" --findings $((k < 7)); P="$(git -C "$R" rev-parse HEAD)"; done
+rec round security --from base --findings 0
+rec record || fail "4 fix rounds, a clean round, then 2 rounds of new work stay under the cap"
 denied "not json at all" && fail "garbage passes"
 echo 'garbage{' | node "$G" | grep -q deny && fail "garbage stdin passes"
 N="$T/plain"; git init -q -b main "$N" && git -C "$N" commit -q --allow-empty -m init
