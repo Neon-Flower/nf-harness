@@ -46,6 +46,16 @@
         ]
       },
       {
+        "matcher": "gsd-plan-checker",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/inject.sh\" nf-plan-checker-rules",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "gsd-executor",
         "hooks": [
           {

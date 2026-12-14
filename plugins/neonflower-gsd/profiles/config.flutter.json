@@ -6,6 +6,9 @@
     "gsd-planner": [
       "global:gsd-nf-planner-rules"
     ],
+    "gsd-plan-checker": [
+      "global:gsd-nf-plan-checker-rules"
+    ],
     "gsd-executor": [
       "global:gsd-nf-executor-rules"
     ]
