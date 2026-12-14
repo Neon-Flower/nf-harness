@@ -60,6 +60,8 @@ function changed(c, sha, b) {
 }
 // Prompt files are code for the agents that load them: they need both reviews. Docs = any other .md file.
 const PROMPT = /(^|\/)((SKILL|AGENTS|GEMINI)\.md|CLAUDE[^/]*\.md|security-checklist\.md)$|(^|\/)(agents|commands|skills|hooks|fragments|templates|prompts|rules|workflows|references)\/|^\.(claude|github)\//;
+// GSD state and evidence under .planning/ (state.json, screenshots) are docs too; any config.json there stays code (it holds the gates).
+const PLANNING_DATA = /^\.planning\/(?!(.*\/)?config\.json$).*\.(json|png|jpe?g|webp)$/i;
 // The docs test for this repo: also refuses the repo's neonflower.review_prompt_paths and files that a prompt file imports (@path).
 function docsCheck(c) {
   const top = topOf(c) || c.dir;
@@ -81,7 +83,7 @@ function docsCheck(c) {
     }
     todo = next;
   }
-  return (f) => f.endsWith('.md') && !PROMPT.test(f) && !imported.has(f) && !extra.some((x) => f === x || f.startsWith(x.endsWith('/') ? x : `${x}/`));
+  return (f) => (f.endsWith('.md') || PLANNING_DATA.test(f)) && !PROMPT.test(f) && !imported.has(f) && !extra.some((x) => f === x || f.startsWith(x.endsWith('/') ? x : `${x}/`));
 }
 const recordPath = (c, sha) => path.join(git(c, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'nf-reviews', `${sha}.json`);
 
@@ -124,7 +126,7 @@ function passes(c, sha) {
 function hint(sha) {
   return `Review gate: commit ${sha.slice(0, 9)} has no passing review record. Run the Skill gsd-nf-review `
     + '(round 1 reviews the whole change, later rounds only the fix diff, one final security review; it records the commit). '
-    + `A change of only docs .md files, not prompt files (against the base or since the last record): node ${__filename} docs-only. Then run this command again.`;
+    + `A change of only docs .md files (and .planning/ state .json or screenshots, never a config.json), not prompt files (against the base or since the last record): node ${__filename} docs-only. Then run this command again.`;
 }
 
 // --- review rounds: <git common dir>/nf-reviews/rounds/<reviewed sha>.json holds the rounds that reviewed <from>..<sha> ---
@@ -144,6 +146,14 @@ function chain(c, sha, mb, fullKind, fixKind) {
   return null;
 }
 const MAX_FIX_ROUNDS = 5;
+// Fix rounds of the longest loop: a clean round (0 findings) ends a loop, and the next round reviews new work, so it starts
+// a new loop. New work on a reviewed branch (verify docs, gap plans) does not add to an earlier loop; a long earlier loop
+// still counts, so the cap cannot be reset by adding work.
+function fixRounds(rounds) {
+  let max = 0, n = 0;
+  for (let i = 1; i < rounds.length; i++) { n = rounds[i - 1].findings ? n + 1 : 1; max = Math.max(max, n); }
+  return max;
+}
 const PLAIN = (why) => `Review gate: ${why}. Say the push plainly in its own command: git push origin <branch> (or gh pr create / gh pr ready from the branch's folder).`;
 
 // --- command parsing ---
@@ -427,7 +437,7 @@ function cli(argv) {
       : code[code.length - 1].findings || sec[sec.length - 1].findings ? 'the last round on HEAD has findings: fix them, commit, review the fix diff'
         : code.some((e) => e.findings && !ancestor(c, e.to, sec[0].to)) ? 'the security review ran before the last code round with findings: run it again (round security --from base) when no code blockers are open' : null;
   if (gap) { console.error(`review gate: ${gap}.`); return 1; }
-  if (Math.max(code.length, sec.length) - 1 > MAX_FIX_ROUNDS && !opt('--owner-accepted')) {
+  if (Math.max(fixRounds(code), fixRounds(sec)) > MAX_FIX_ROUNDS && !opt('--owner-accepted')) {
     console.error(`review gate: more than ${MAX_FIX_ROUNDS} fix rounds needs the owner decision card link (--owner-accepted <link>)`); return 1;
   }
   const rec = { code_review: 'pass', security_review: 'pass', code_rounds: code.length, security_rounds: sec.length,
