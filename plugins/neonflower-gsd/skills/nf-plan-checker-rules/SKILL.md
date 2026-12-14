@@ -10,7 +10,7 @@ description: Neon Flower plan checker rules – plans must follow the product's 
 
 **Sources.** Read these in this order. Read only the ones that exist:
 1. `docs/decisions.md` in the repo.
-2. The `Key Decisions` section of `.planning/PROJECT.md`.
+2. The `Key Decisions` section of `.planning/PROJECT.md`. Every row counts, also rows marked `Revisit` or `Pending`, until the owner changes them.
 3. The paths in `neonflower.architecture_decisions`: `bash ~/.gsd/capabilities/neonflower/bin/nf-config.sh neonflower.architecture_decisions` (a JSON list or comma-separated paths; empty = none).
 
 If no source exists, write one line: `Architecture Decision Compliance: SKIPPED (no recorded decisions found)`. Then continue. This dimension passes.
@@ -36,6 +36,6 @@ issue:
 
 `decision` gives the source file and line. `fix_hint` gives the smallest change that follows the decision.
 
-**Decision change needed.** Sometimes the phase goal cannot be met without a change to a decision. Do not fix this yourself, and do not allow it. Product and architecture decisions belong to the owner. Report a BLOCKER with `description` that starts with `Decision change needed:`. Give the decision (source and line), the task, and why the phase needs the change. Set `fix_hint` to "Owner decides: change the decision, or change the plan to follow it".
+**Decision change needed.** Sometimes the phase goal cannot be met without a change to a decision. Do not fix this yourself, and do not allow it. Product and architecture decisions belong to the owner. Report a BLOCKER with `required_property` "The phase goal is reachable within the recorded decisions" and a `description` that starts with `Decision change needed:`. Give the decision (source and line), the task, and why the phase needs the change. Set `fix_hint` to "Owner decides: change the decision, or change the plan to follow it".
 
-**Out of scope.** Do not review code style or naming. Do not repeat checks that the other dimensions already do (CONTEXT.md decisions, CLAUDE.md rules, research tiers, patterns). Flag only contradictions with a recorded decision.
+**Out of scope.** Do not review code style or naming. Do not repeat checks that the other dimensions already do (CONTEXT.md decisions, CLAUDE.md rules, research tiers, patterns). Flag only contradictions with a recorded decision. If Dimension 7 already flags the same task for the same decision, do not add a second issue.
