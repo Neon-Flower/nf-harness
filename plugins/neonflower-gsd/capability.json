@@ -1,7 +1,7 @@
 {
   "id": "neonflower",
   "role": "feature",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "title": "Neon Flower PM layer",
   "description": "Gap budget (one fix round, then a decision card), phase dashboard, discovery before discuss, autonomous UAT, questions only on one-way doors.",
   "tier": "full",
@@ -21,6 +21,7 @@
     "nf-dashboard",
     "nf-verifier-rules",
     "nf-planner-rules",
+    "nf-plan-checker-rules",
     "nf-executor-rules",
     "nf-ship",
     "nf-ui",
@@ -132,6 +133,11 @@
       "type": "string",
       "default": "wojciech,owner",
       "description": "Per repo: names whose approved_by (name plus a link to the card or thread) counts as the owner in UX records; bin/ux-gate.cjs. JSON list or comma-separated."
+    },
+    "neonflower.architecture_decisions": {
+      "type": "string",
+      "default": "",
+      "description": "Per repo: more files of recorded architecture decisions (JSON list or comma-separated). nf-plan-checker-rules reads docs/decisions.md, the Key Decisions section of .planning/PROJECT.md, then these, and blocks plans that contradict them."
     }
   },
   "steps": [
