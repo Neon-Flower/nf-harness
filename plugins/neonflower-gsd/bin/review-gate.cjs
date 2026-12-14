@@ -61,7 +61,7 @@ function changed(c, sha, b) {
 // Prompt files are code for the agents that load them: they need both reviews. Docs = any other .md file.
 const PROMPT = /(^|\/)((SKILL|AGENTS|GEMINI)\.md|CLAUDE[^/]*\.md|security-checklist\.md)$|(^|\/)(agents|commands|skills|hooks|fragments|templates|prompts|rules|workflows|references)\/|^\.(claude|github)\//;
 // GSD state and evidence under .planning/ (state.json, screenshots) are docs too; any config.json there stays code (it holds the gates).
-const PLANNING_DATA = /^\.planning\/(?!(.*\/)?config\.json$).*\.(json|png|jpe?g|webp)$/;
+const PLANNING_DATA = /^\.planning\/(?!(.*\/)?config\.json$).*\.(json|png|jpe?g|webp)$/i;
 // The docs test for this repo: also refuses the repo's neonflower.review_prompt_paths and files that a prompt file imports (@path).
 function docsCheck(c) {
   const top = topOf(c) || c.dir;
@@ -126,7 +126,7 @@ function passes(c, sha) {
 function hint(sha) {
   return `Review gate: commit ${sha.slice(0, 9)} has no passing review record. Run the Skill gsd-nf-review `
     + '(round 1 reviews the whole change, later rounds only the fix diff, one final security review; it records the commit). '
-    + `A change of only docs .md files, not prompt files (against the base or since the last record): node ${__filename} docs-only. Then run this command again.`;
+    + `A change of only docs .md files (and .planning/ state .json or screenshots, never a config.json), not prompt files (against the base or since the last record): node ${__filename} docs-only. Then run this command again.`;
 }
 
 // --- review rounds: <git common dir>/nf-reviews/rounds/<reviewed sha>.json holds the rounds that reviewed <from>..<sha> ---
@@ -146,12 +146,13 @@ function chain(c, sha, mb, fullKind, fixKind) {
   return null;
 }
 const MAX_FIX_ROUNDS = 5;
-// Fix rounds of the current loop only: a clean round (0 findings) before HEAD ends a loop, and the next round reviews new
-// work, so it starts a new loop. New work on a reviewed branch (verify docs, gap plans) does not count as fix rounds.
+// Fix rounds of the longest loop: a clean round (0 findings) ends a loop, and the next round reviews new work, so it starts
+// a new loop. New work on a reviewed branch (verify docs, gap plans) does not add to an earlier loop; a long earlier loop
+// still counts, so the cap cannot be reset by adding work.
 function fixRounds(rounds) {
-  let start = 0;
-  for (let i = rounds.length - 2; i >= 0; i--) if (!rounds[i].findings) { start = i + 1; break; }
-  return rounds.length - 1 - start;
+  let max = 0, n = 0;
+  for (let i = 1; i < rounds.length; i++) { n = rounds[i - 1].findings ? n + 1 : 1; max = Math.max(max, n); }
+  return max;
 }
 const PLAIN = (why) => `Review gate: ${why}. Say the push plainly in its own command: git push origin <branch> (or gh pr create / gh pr ready from the branch's folder).`;
 

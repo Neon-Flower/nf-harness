@@ -299,6 +299,15 @@ for k in 1 2 3 4; do add "src/m$k.ts"; rec round code --from "$P" --findings $((
 for k in 5 6 7; do add "src/m$k.ts"; rec round code --from "$P" --findings $((k < 7)); P="$(git -C "$R" rev-parse HEAD)"; done
 rec round security --from base --findings 0
 rec record || fail "4 fix rounds, a clean round, then 2 rounds of new work stay under the cap"
+# a long earlier loop still counts after new work
+git -C "$R" switch -q -c cap-3 main
+add src/n0.ts; P="$(git -C "$R" rev-parse HEAD)"; rec round code --from base --findings 1
+for k in 1 2 3 4 5 6 7; do add "src/n$k.ts"; rec round code --from "$P" --findings $((k < 6 || k == 7 ? 1 : 0)); P="$(git -C "$R" rev-parse HEAD)"; done
+add src/n8.ts; rec round code --from "$P" --findings 0
+rec round security --from base --findings 0
+rec record && fail "a loop of 6 fix rounds before new work still needs --owner-accepted"
+git -C "$R" switch -q -c docs-cfg main; add .planning/workstreams/w/state.json; rec docs-only || fail "state.json alone is docs-only"
+add .planning/workstreams/w/CONFIG.json; rec docs-only && fail "a config.json in any case is not docs-only"
 denied "not json at all" && fail "garbage passes"
 echo 'garbage{' | node "$G" | grep -q deny && fail "garbage stdin passes"
 N="$T/plain"; git init -q -b main "$N" && git -C "$N" commit -q --allow-empty -m init
