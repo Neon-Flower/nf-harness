@@ -1,5 +1,6 @@
 ---
 name: nf-redteam
+disable-model-invocation: true
 description: Critical PM review of a phase definition (full definition path) – one pass in a fresh session, what is solid plus at most 5 kill-assumptions as questions for the owner, never a rewrite. Writes NN-REDTEAM.md for the owner's ruling. Use for "/gsd-nf-redteam N", "red-team the spec", "critical review of phase N".
 ---
 

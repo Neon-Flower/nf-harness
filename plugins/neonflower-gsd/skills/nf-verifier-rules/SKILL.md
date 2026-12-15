@@ -1,5 +1,6 @@
 ---
 name: nf-verifier-rules
+disable-model-invocation: true
 description: Neon Flower verifier rules – gaps for goal failures and quality fixes (fix-now), frozen must-have list on re-verification, scope proposals separate. Loaded into gsd-verifier through agent_skills.
 ---
 ## Neon Flower verifier rules

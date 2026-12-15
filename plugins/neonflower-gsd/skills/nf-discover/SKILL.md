@@ -1,5 +1,6 @@
 ---
 name: nf-discover
+disable-model-invocation: true
 description: Product discovery before discuss-phase – decide build / simplify / skip / defer for a GSD phase from user value, prior art, simplest version and effort. Writes NN-DISCOVERY.md and a visual discovery card. Runs at discuss:pre; also use for "should we build this", "is this worth it".
 ---
 

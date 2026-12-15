@@ -1,5 +1,6 @@
 ---
 name: nf-ux
+disable-model-invocation: true
 description: The Neon Flower UX designer process for every UI change in every app – frame, map to the app's rules, propose new patterns, design in two passes, fresh-eyes critique, build QA, record the rules, plus the quick-task/hotfix path and the milestone scorecard. Writes the one UX record (UX.md) that bin/ux-gate.cjs checks. Called by nf-ui, the verifier and nf-ship; use directly for "design X", "new screen", "is this consistent", "ux check", "ux scorecard".
 argument-hint: "<mode: frame|map|propose|design|critique|check|record|quick|scorecard> [phase N | quick <id> | hotfix <date>]"
 ---

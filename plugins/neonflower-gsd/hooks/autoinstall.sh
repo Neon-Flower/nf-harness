@@ -16,17 +16,23 @@ hash_bundle() {
 }
 STATE="$GSD_HOME/.gsd/capability-auto-install-$CAP_ID.hash"
 NEW="$(hash_bundle)"; OLD=""; [ -r "$STATE" ] && OLD="$(cat "$STATE")"
-if [ "$NEW" = "$OLD" ] && [ -f "$GSD_HOME/.gsd/capabilities/$CAP_ID/capability.json" ]; then exit 0; fi
+# The plugin's own skills carry disable-model-invocation, so the model lists each nf skill once (as gsd-nf-*, the name
+# GSD agent_skills and the callers use). Staged and installed copies must not carry it: a gsd-core restage copies the installed one.
+FLAG='^disable-model-invocation: true$'
+CAP="$GSD_HOME/.gsd/capabilities/$CAP_ID"
+flagged() { for f in "$CAP"/skills/*/SKILL.md "$CFG"/skills/gsd-nf-*/SKILL.md; do [ -L "$(dirname "$f")" ] && continue; grep -q "$FLAG" "$f" 2>/dev/null && return 0; done; return 1; }
+if [ "$NEW" = "$OLD" ] && [ -f "$CAP/capability.json" ] && ! flagged; then exit 0; fi
 if [ -f "$GSD_HOME/.gsd/capabilities/$CAP_ID/capability.json" ]; then
   node "$TOOLS" capability remove "$CAP_ID" --scope global >/dev/null 2>&1 || true
 fi
 OUT="$(node "$TOOLS" capability install "$ROOT" --scope global --yes 2>&1)" || { echo "neonflower-gsd: capability install failed: $(printf '%s' "$OUT" | tail -3)" >&2; exit 0; }
+for f in "$CAP"/skills/*/SKILL.md; do [ -f "$f" ] && grep -q "$FLAG" "$f" && { grep -v "$FLAG" "$f" > "$f.tmp" && mv "$f.tmp" "$f"; }; done
 # shortcut: stage skills ourselves (gsd-core stages third-party skills only during a surface restage), upgrade when gsd-tools gains a restage command
 for d in "$ROOT"/skills/*/; do
   stem="$(basename "$d")"; dest="$CFG/skills/gsd-$stem"
   [ -f "$d/SKILL.md" ] || continue
   [ -L "$dest" ] && continue
-  mkdir -p "$dest" && cp "$d/SKILL.md" "$dest/SKILL.md" && printf '%s\n' "$CAP_ID" > "$dest/.gsd-capability-skill"
+  mkdir -p "$dest" && grep -v "$FLAG" "$d/SKILL.md" > "$dest/SKILL.md" && printf '%s\n' "$CAP_ID" > "$dest/.gsd-capability-skill"
 done
 mkdir -p "$(dirname "$STATE")" && printf '%s\n' "$NEW" > "$STATE"
 echo "neonflower-gsd: GSD capability '$CAP_ID' installed/refreshed (gsd-core $(cat "$CFG/gsd-core/VERSION" 2>/dev/null))."

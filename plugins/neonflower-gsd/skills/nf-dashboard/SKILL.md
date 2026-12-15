@@ -1,5 +1,6 @@
 ---
 name: nf-dashboard
+disable-model-invocation: true
 description: Refresh the Neon Flower phase dashboards – the local .claude/visuals/gsd-dashboard.html and this lane on the remote "GSD lanes" Artifact. Use for "show the dashboard", "where are we", and after discuss, each execute wave, verify and ship.
 ---
 

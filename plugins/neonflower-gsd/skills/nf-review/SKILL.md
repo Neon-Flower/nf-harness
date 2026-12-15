@@ -1,5 +1,6 @@
 ---
 name: nf-review
+disable-model-invocation: true
 description: Pre-push review for every change in a GSD repo – round 1 code review of the whole change, fixes by pattern, then one check round of the fixes only, then one final security review (Neon Flower checklist) of the whole change, every blocking finding fixed (minor ones in the same commit or the backlog), then a record for the exact commit that bin/review-gate.cjs checks before git push, gh pr create and gh pr ready. Used by nf-ship step 3, quick tasks and hotfixes; use for "review before push", or when the review gate refused a push.
 argument-hint: "[<base ref>]"
 ---

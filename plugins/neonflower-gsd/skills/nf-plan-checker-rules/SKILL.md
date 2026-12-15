@@ -1,5 +1,6 @@
 ---
 name: nf-plan-checker-rules
+disable-model-invocation: true
 description: Neon Flower plan checker rules – plans must follow the product's recorded architecture decisions (docs/decisions.md, PROJECT.md Key Decisions, neonflower.architecture_decisions). A contradiction is a blocker; a plan that needs a decision changed goes to the owner. Loaded into gsd-plan-checker through agent_skills.
 ---
 ## Neon Flower plan checker rules

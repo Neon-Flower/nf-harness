@@ -1,7 +1,7 @@
 {
   "id": "neonflower",
   "role": "feature",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "title": "Neon Flower PM layer",
   "description": "Gap budget (one fix round, then a decision card), phase dashboard, discovery before discuss, autonomous UAT, questions only on one-way doors.",
   "tier": "full",

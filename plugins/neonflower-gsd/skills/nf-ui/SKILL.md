@@ -1,5 +1,6 @@
 ---
 name: nf-ui
+disable-model-invocation: true
 description: UI phase the Neon Flower way – update the product's one pinned interactive prototype first (never a new canvas per phase), review it together with the user, run a WCAG 2.2 AA audit and fix it, get approval, screenshot every approved state (the visual contract), and only then write UI-SPEC.md as short notes on the prototype. Use for "/nf-ui N", "ui phase N", "prototype phase N", instead of /gsd-ui-phase.
 argument-hint: "<phase number>"
 ---
