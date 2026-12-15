@@ -1,6 +1,6 @@
 ## Neon Flower discovery (neonflower capability)
 
-If `{phase_dir}/{NN}-DISCOVERY.md` does not exist and `neonflower.discovery` is not `false`, run the skill `gsd-nf-discover` for this phase first (if the Skill tool cannot find it, use `neonflower-gsd:nf-discover`).
+If `{phase_dir}/{NN}-DISCOVERY.md` does not exist and `neonflower.discovery` is not `false`, run the skill `gsd-nf-discover` for this phase first (if the Skill tool cannot find it, read and follow `~/.gsd/capabilities/neonflower/skills/nf-discover/SKILL.md`).
 
 Then treat `{NN}-DISCOVERY.md` as a locked prior decision, the same way `<locked_requirements>` from SPEC.md are treated:
 - `proceed: no` (skip / defer): print the decision and the card path, update nothing else, and stop before `analyze_phase`. Do not write CONTEXT.md.
