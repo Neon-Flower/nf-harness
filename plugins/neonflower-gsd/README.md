@@ -25,7 +25,7 @@ claude plugin marketplace add Neon-Flower/nf-harness
 claude plugin install neonflower-gsd@nf-harness
 ```
 
-The next session start runs `hooks/autoinstall.sh`. It installs the capability into `~/.gsd/capabilities/neonflower/` and stages the skills as `~/.claude/skills/gsd-nf-*`. It re-runs only when the bundle or the GSD version changes.
+The next session start runs `hooks/autoinstall.sh`. It installs the capability into `~/.gsd/capabilities/neonflower/` and stages the skills as `~/.claude/skills/gsd-nf-*`. It re-runs only when the bundle or the GSD version changes, or when a staged or installed copy carries `disable-model-invocation` (a gsd-core restage copied it). The plugin's own `skills/*/SKILL.md` carry `disable-model-invocation: true`, so each nf skill is listed to the model once, as `gsd-nf-*` (the name GSD `agent_skills` and the callers use); the staged and installed copies drop that line.
 
 Per project, merge a profile into `.planning/config.json` (adds keys, never removes; `--dry-run` to preview):
 
@@ -74,6 +74,7 @@ node bin/render-dashboard.cjs --self-test
 bash bin/phase-repos.test.sh
 bash bin/docs-gate.test.sh
 bash bin/review-gate.test.sh
+bash hooks/autoinstall.test.sh
 node bin/proto-a11y.cjs --self-test
 node bin/ux-gate.cjs --self-test
 node bin/ux-learn.cjs --self-test

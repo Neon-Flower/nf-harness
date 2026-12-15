@@ -1,5 +1,6 @@
 ---
 name: nf-planner-rules
+disable-model-invocation: true
 description: Neon Flower planner rules – fix-now gap plans for every defect (polish plan for minor/cosmetic), no scope growth, honor DISCOVERY and GAP-DECISION files. Loaded into gsd-planner through agent_skills.
 ---
 ## Neon Flower planner rules

@@ -1,5 +1,6 @@
 ---
 name: nf-executor-rules
+disable-model-invocation: true
 description: Neon Flower executor rules – resolve checkpoints yourself where a tool can, decide two-way doors and log them, stop only for one-way doors and human-only actions. Loaded into gsd-executor through agent_skills.
 ---
 ## Neon Flower executor rules

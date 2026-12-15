@@ -1,5 +1,6 @@
 ---
 name: nf-ui-rules
+disable-model-invocation: true
 description: Neon Flower UI researcher rules – the approved prototype is the contract; UI-SPEC is short notes on it (states, shots, what the prototype cannot show), never a second description of the layout; block without an approved prototype. Injected into gsd-ui-researcher.
 ---
 ## Neon Flower UI rules (the prototype is the contract)

@@ -1,5 +1,6 @@
 ---
 name: nf-ship
+disable-model-invocation: true
 description: Ship ALL work of a GSD phase across every repo it touched – per repo docs updated (NN-DOCS.md gate), simplify, code review and one final security review with every finding fixed, local checks green; then one PR per repo (this repo through /gsd-ship), all linked; watch every PR's CI and fix until green; then ask whether to merge. Use for "/nf-ship N", "ship phase N", "ship it".
 argument-hint: "<phase number>"
 ---
@@ -61,6 +62,7 @@ It reads that repo's own `neonflower.check_commands`.
 - Exit 1: fix, commit (`fix(N): local checks`), run again; at most 3 attempts, then stop and tell the user what still fails.
 - Exit 2: no checks configured in that repo. Ask the user for the command once, add `neonflower.check_commands` to that repo's `.planning/config.json` (create `{"neonflower": {...}}` when the repo has no `.planning`), commit, run again.
 Never skip, weaken or delete a test or a check to get green.
+While you fix, run only the failing tests, not the full suite. Run step 4 once, after the last fix, and never run the repo's full check script by hand as well: when the repo has a pre-push hook, the push runs the full checks again (neonpublic: `scripts/check-fast.sh`, median 22 min for a code change), so push in the background.
 A change in one repo that another repo depends on (a shared contract, a generated client): re-run the dependent repo's checks too.
 
 ## 5. Open the PRs
