@@ -376,6 +376,9 @@ function cli(argv) {
   if (!sha) { console.error('review gate: not a git repo'); return 2; }
   if (argv[0] === 'check') { const s = git(c, 'rev-parse', '--verify', '--quiet', `${argv[1] || 'HEAD'}^{commit}`); return s && passes(c, s) ? 0 : 1; }
   if (argv[0] === 'fix-diff') {
+    // the file names are root-relative: from a subfolder they match nothing and the diff comes out empty
+    c.dir = git(c, 'rev-parse', '--show-toplevel');
+    if (!c.dir) { console.error('review gate: fix-diff needs a work tree (not inside .git or a bare repo)'); return 2; }
     const from = git(c, 'rev-parse', '--verify', '--quiet', `${opt('--from') || ''}^{commit}`);
     const t = from && syncedTree(c, from, sha);
     if (!t) { console.error('review gate: usage: fix-diff --from <last reviewed commit>'); return 2; }
