@@ -236,6 +236,7 @@ git -C "$R" config --unset diff.external
 printf '%s' "$FD" | grep -q '^+x$' || fail "fix-diff must show a -diff file as text (5)"
 printf '%s' "$FD" | grep -q 'Binary file changed (review it by hand): blob.bin' || fail "fix-diff lists real binary files (5)"
 (cd "$R" && node "$G" fix-diff --from nosuch >/dev/null 2>&1) && fail "fix-diff with a bad --from must exit non-zero (3)"
+[ "$(cd "$R/src" && node "$G" fix-diff --from "$P2")" = "$FD" ] || fail "fix-diff from a subfolder must print the same diff"
 echo '{}' > "$R/.planning/config.json"; rm -f "$R/.gitattributes"; git -C "$R" add -A; git -C "$R" commit -q -m reset-config
 # 14. a non-main base: no change against origin/HEAD passes
 git -C "$R" switch -q -c develop main; add src/dev.ts; git -C "$R" push -q origin develop; git -C "$R" remote set-head origin develop
