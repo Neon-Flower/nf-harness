@@ -224,6 +224,9 @@ review || fail "record prompts-1"
 for f in fragments/x.md CLAUDE.local.md .claude/rules/a.md .planning/run.sh .planning/security-checklist.md templates/security-checklist.md docs/imported.md docs/prompts/a.md GEMINI.md .github/copilot.md; do
   add "$f"; denied "git push origin prompts-1" || fail "$f after a record needs a review (2)"; rec docs-only && fail "$f is not docs-only (2)"; git -C "$R" reset -q --hard HEAD~1
 done
+add docs/imported.md; denied "git push origin prompts-1" "$R/docs" || fail "an imported prompt file pushed from a subfolder needs a review"
+(cd "$R/docs" && node "$G" docs-only >/dev/null 2>&1) && fail "docs-only from a subfolder must still see @-imports"
+git -C "$R" reset -q --hard HEAD~1
 add docs/plain.md; denied "git push origin prompts-1" && fail "a plain docs .md after a record passes"
 git -C "$R" reset -q --hard HEAD~1
 # 3 and 5. fix-diff prints big diffs and does not hide -diff or binary files

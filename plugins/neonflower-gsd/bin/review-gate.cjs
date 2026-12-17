@@ -70,7 +70,8 @@ function docsCheck(c) {
   if (typeof extra === 'string') extra = extra.split(',');
   extra = extra.map((x) => String(x).trim().replace(/^\.\//, '')).filter(Boolean);
   const imported = new Set();
-  let todo = (git(c, 'ls-files') || '').split('\n').filter((f) => PROMPT.test(f) && f.endsWith('.md'));
+  // from a subfolder ls-files lists only that folder, relative to it: the @-imports of prompt files elsewhere went unseen
+  let todo = (git({ ...c, dir: top }, 'ls-files') || '').split('\n').filter((f) => PROMPT.test(f) && f.endsWith('.md'));
   for (let depth = 0; depth < 5 && todo.length; depth++) {
     const next = [];
     for (const f of todo) {
