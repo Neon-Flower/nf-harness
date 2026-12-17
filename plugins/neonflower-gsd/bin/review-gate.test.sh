@@ -272,6 +272,11 @@ mkdir -p "$R/docs/deep"; echo x > "$R/docs/deep/p.md"; ln -s ../c1 "$R/.claude/s
 for i in $(seq 1 11); do ln -s "c$((i + 1))" "$R/c$i"; done; ln -s docs/deep "$R/c12"
 git -C "$R" add -A; git -C "$R" commit -q -m chain; review || fail "record chain"
 add docs/deep/p.md; rec docs-only && fail "a link chain deeper than the levels read makes the docs check fail closed"; git -C "$R" reset -q --hard HEAD~2
+# a target scanned before its link, and two links to one target: the target's @-imports resolve from every link's folder
+mkdir -p "$R/A" "$R/Y" "$R/Z"; echo '@x.md' > "$R/A/SKILL.md"; ln -s ../A/SKILL.md "$R/Y/CLAUDE.md"; ln -s ../A/SKILL.md "$R/Z/CLAUDE.md"
+git -C "$R" add -A; git -C "$R" commit -q -m shared; review || fail "record shared"
+for f in A/x.md Y/x.md Z/x.md; do add "$f"; rec docs-only && fail "$f (imported through a link that sorts after its target, or one of two links) is not docs-only"; git -C "$R" reset -q --hard HEAD~1; done
+git -C "$R" reset -q --hard HEAD~2
 git clone -q --bare "$R" "$T/bare.git"
 denied "git push origin prompts-2" "$T/bare.git" || fail "a push from a bare git folder is not gated"
 mkdir -p "$R/skills/big"; head -c 5000000 /dev/zero | tr '\0' 'a' > "$R/skills/big/SKILL.md"; git -C "$R" add -A; git -C "$R" commit -q -m big-prompt; review || fail "record big-prompt"

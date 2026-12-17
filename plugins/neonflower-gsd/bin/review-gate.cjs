@@ -72,9 +72,10 @@ const MAX_DIR_LINKS = 200; // each followed folder symlink scans every path of t
 const MAX_TOTAL_BYTES = 64 << 20; // all prompt text read in one check
 const MAX_LINKED_PATHS = 200000; // all paths reached through folder symlinks together
 // a partial clone would fetch missing objects one by one: never fetch, and stop well before the hook's 30 s
-const objOpts = (c) => ({ cwd: c.dir, env: { ...envFor(c.gd), GIT_NO_LAZY_FETCH: '1' }, timeout: 10000, maxBuffer: 2 * MAX_TOTAL_BYTES });
-function blobs(c, ids) {
-  let out; try { out = execFileSync('git', ['cat-file', '--batch'], { ...objOpts(c), input: ids.map((id) => `${id}\n`).join(''), stdio: ['pipe', 'pipe', 'ignore'] }); } catch { return null; }
+const CHECK_MS = 20000; // the whole docs check, one deadline: the hook timeout is 30 s
+const objOpts = (c, until) => ({ cwd: c.dir, env: { ...envFor(c.gd), GIT_NO_LAZY_FETCH: '1' }, timeout: Math.max(1, until - Date.now()), maxBuffer: 2 * MAX_TOTAL_BYTES });
+function blobs(c, ids, until) {
+  let out; try { out = execFileSync('git', ['cat-file', '--batch'], { ...objOpts(c, until), input: ids.map((id) => `${id}\n`).join(''), stdio: ['pipe', 'pipe', 'ignore'] }); } catch { return null; }
   const texts = new Map(); let o = 0;
   for (const id of ids) {
     const nl = out.indexOf(10, o); if (nl < 0) return null;
@@ -90,6 +91,7 @@ function docsCheck(c, sha) {
   try { return docsTest(c, sha); } catch { return () => false; }
 }
 function docsTest(c, sha) {
+  const until = Date.now() + CHECK_MS;
   const top = topOf(c) || c.dir;
   let j = {}; try { j = JSON.parse(fs.readFileSync(path.join(top, '.planning', 'config.json'), 'utf8')); } catch { /* none */ }
   let extra = (j.neonflower || {}).review_prompt_paths || j['neonflower.review_prompt_paths'] || [];
@@ -98,7 +100,7 @@ function docsTest(c, sha) {
   const imported = new Set();
   // prompt files and their text come from the commit itself: not from the cwd (a subfolder lists only itself), not the
   // 1 MiB output limit of git(), not quoted non-ASCII names
-  let ls; try { ls = { out: execFileSync('git', ['ls-tree', '-r', '-z', '--full-tree', sha], { ...objOpts(c), stdio: ['ignore', 'pipe', 'ignore'] }) }; } catch { ls = null; }
+  let ls; try { ls = { out: execFileSync('git', ['ls-tree', '-r', '-z', '--full-tree', sha], { ...objOpts(c, until), stdio: ['ignore', 'pipe', 'ignore'] }) }; } catch { ls = null; }
   if (!ls) return () => false; // the commit cannot be listed: nothing counts as docs
   const blobId = new Map(); // path -> blob id at sha
   const links = new Set(); const special = new Set(); // symlinks; symlinks and submodule pointers are never docs
@@ -111,31 +113,33 @@ function docsTest(c, sha) {
   }
   const dirs = []; // folders a prompt symlink points to: every file in them is a prompt file
   // a symlink at a prompt path, or one that makes a prompt folder (skills -> docs/sk), is a prompt file too
-  let todo = [...blobId.keys()].filter((f) => (PROMPT.test(f) && f.endsWith('.md')) || (links.has(f) && PROMPT.test(`${f}/`)));
+  // work items are [path, folder its @-imports resolve from]: a link's target is scanned again from the link's folder
+  const seen = new Set(); const item = (x, b = path.dirname(x)) => { const k = `${x}\0${b}`; if (seen.has(k)) return null; seen.add(k); return [x, b]; };
+  let todo = [...blobId.keys()].filter((f) => (PROMPT.test(f) && f.endsWith('.md')) || (links.has(f) && PROMPT.test(`${f}/`))).map((f) => item(f));
   const paths = [...blobId.keys()].sort(); // a folder's paths are one run in sorted order
-  const via = new Map(); // link target -> the link: its @-imports may resolve from either folder
   const viaLink = (r) => { for (let i = r.indexOf('/'); i > 0; i = r.indexOf('/', i + 1)) if (links.has(r.slice(0, i))) return true; return false; };
-  let refCount = 0; let bytes = 0; let linked = 0; const queued = new Set(todo); // each path is read once, however many links reach it
+  let refCount = 0; let bytes = 0; let linked = 0; const texts = new Map(); // blob id -> text: each blob is read and counted once
   for (let depth = 0; depth < 10 && todo.length; depth++) {
-    const next = []; const texts = blobs(c, [...new Set(todo.map((f) => blobId.get(f)).filter(Boolean))]);
-    if (!texts) return () => false;
-    for (const t of texts.values()) if ((bytes += t.length) > MAX_TOTAL_BYTES) return () => false;
-    const push = (x) => { if (!queued.has(x)) { queued.add(x); next.push(x); } };
-    for (const f of todo) {
+    if (Date.now() > until) return () => false;
+    const next = []; const fresh = blobs(c, [...new Set(todo.map(([f]) => blobId.get(f)).filter((id) => id && !texts.has(id)))], until);
+    if (!fresh) return () => false;
+    for (const [id, t] of fresh) { texts.set(id, t); if ((bytes += t.length) > MAX_TOTAL_BYTES) return () => false; }
+    const push = (x, b) => { const it = item(x, b); if (it) next.push(it); };
+    for (const [f, base] of todo) {
+      if (Date.now() > until) return () => false;
       const text = texts.get(blobId.get(f)); if (text == null) continue; // not a file at sha
       // a symlink's blob is its target: the agent loads the target, so it counts like an import
       const refs = links.has(f) ? [text] : [...text.matchAll(/(?:^|\s)@([^\s`'"()]+)/g)].map((m) => m[1]).filter((x) => !x.startsWith('~'));
       if ((refCount += refs.length) > MAX_IMPORT_REFS) return () => false;
-      const bases = [path.dirname(f), ...(via.has(f) ? [path.dirname(via.get(f))] : [])];
-      for (const ref of refs) for (const base of bases) {
+      for (const ref of refs) {
         const r = path.relative(top, path.resolve(top, path.isAbsolute(ref) ? ref : path.join(base, ref)));
         const outside = r === '..' || r.startsWith(`..${path.sep}`) || path.isAbsolute(r);
         // a link out of the repo, or to a fixed path, loads what the checkout's place decides: fail closed
         if (links.has(f) && (outside || path.isAbsolute(ref))) return () => false;
         if (outside) continue;
         if (!blobId.has(r) && viaLink(r)) return () => false; // a path through a folder symlink we did not follow
-        if (!imported.has(r)) { imported.add(r); push(r); }
-        if (links.has(f) && blobId.has(r)) via.set(r, f);
+        imported.add(r); push(r);
+        if (links.has(f) && blobId.has(r)) push(r, path.dirname(f));
         if (!links.has(f) || blobId.has(r)) continue;
         const d = r ? `${r}/` : ''; // '' = a link to the repo root: every file is a prompt file
         if (dirs.length >= MAX_DIR_LINKS) return () => false;
