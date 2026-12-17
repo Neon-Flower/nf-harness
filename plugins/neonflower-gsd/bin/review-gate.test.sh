@@ -323,7 +323,20 @@ rec round security-fix --from "$B" --findings 0 || fail "security-fix re-check o
 rec record || fail "covered rounds must record"
 denied "git push origin rounds-1" && fail "push after covered rounds must pass"
 grep -q '"from": "'"$A"'"' "$(git -C "$R" rev-parse --path-format=absolute --git-common-dir)/nf-reviews/$(git -C "$R" rev-parse HEAD).json" || fail "the record lists each round's base"
+# a code fix after the security review: a code review and a security-fix re-check of the fix diff only, no second full review
+git -C "$R" switch -q -c rounds-2 main
+add src/s.ts; S="$(git -C "$R" rev-parse HEAD)"
+rec round code --from base --findings 0 && rec round security --from base --findings 0 || fail "pass rounds of rounds-2"
+add src/s-more.ts; S1="$(git -C "$R" rev-parse HEAD)"
+rec round code --from "$S" --findings 1 && rec round security-fix --from "$S" --findings 0 || fail "a code finding after the security review"
+add src/s-fix.ts
+rec record && fail "an unreviewed code fix must be refused"
+rec round code --from "$S1" --findings 0 || fail "fix-diff code round"
+rec record && fail "a code fix after the security review needs its security-fix re-check"
+rec round security-fix --from "$S1" --findings 0 || fail "security-fix re-check of the fix diff"
+rec record || fail "a code fix after the security review passes with a security-fix re-check of its diff"
 # a gap in the fix-diff chain is refused
+git -C "$R" switch -q rounds-1
 add src/c1.ts; C1="$(git -C "$R" rev-parse HEAD)"; add src/c2.ts
 rec round code --from "$C1" --findings 0 || fail "round from C1"
 rec round security-fix --from "$C1" --findings 0 || fail "sec round from C1"
@@ -346,9 +359,7 @@ git -C "$R" switch -q -c cap-1 main
 add src/k0.ts; P="$(git -C "$R" rev-parse HEAD)"; rec round code --from base --findings 1
 rec round security --from base --findings 0 || fail "an early security round is logged"
 for k in 1 2 3 4 5 6; do add "src/k$k.ts"; rec round code --from "$P" --findings $((k < 6)); P="$(git -C "$R" rev-parse HEAD)"; done
-rec round security-fix --from "$(git -C "$R" rev-parse HEAD~6)" --findings 0
-rec record && fail "a security review before the last code round with findings is not the final one (10)"
-rec round security --from base --findings 0 || fail "final security round"
+rec round security-fix --from "$(git -C "$R" rev-parse HEAD~6)" --findings 0 || fail "security-fix re-check of the fixes"
 rec record && fail "more than 5 fix rounds needs --owner-accepted"
 rec record --owner-accepted https://example.invalid/card || fail "owner-accepted lifts the cap"
 # new work after a clean round starts a new loop: its rounds do not add to the fix-round count

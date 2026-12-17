@@ -1,6 +1,6 @@
 {
   "name": "neonflower-gsd",
-  "version": "0.21.2",
+  "version": "0.22.3",
   "description": "Neon Flower layer over GSD: gap budget, phase dashboard, discovery before discuss, autonomous UAT, one-way-door-only questions, code + security review before every push",
   "author": {
     "name": "Neon Flower"

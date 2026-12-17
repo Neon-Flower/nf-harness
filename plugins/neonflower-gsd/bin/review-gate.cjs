@@ -198,7 +198,7 @@ function passes(c, sha) {
 
 function hint(sha) {
   return `Review gate: commit ${sha.slice(0, 9)} has no passing review record. Run the Skill gsd-nf-review `
-    + '(round 1 reviews the whole change, later rounds only the fix diff, one final security review; it records the commit). '
+    + '(round 1 reviews the whole change, one full security review, later rounds code and security only the fix diff; it records the commit). '
     + `A change of only docs .md files (and .planning/ state .json or screenshots, never a config.json), not prompt files (against the base or since the last record): node ${__filename} docs-only. Then run this command again.`;
 }
 
@@ -499,7 +499,7 @@ function cli(argv) {
     }
     const from = f === 'base' ? mb : git(c, 'rev-parse', '--verify', '--quiet', `${f}^{commit}`);
     if (!from || from === sha || !ancestor(c, from, sha)) { console.error(`review gate: --from ${f} must be an older commit of this branch (or base)`); return 1; }
-    if (kind === 'security' && !ancestor(c, from, mb)) { console.error('review gate: the final security review covers the whole change: --from base'); return 1; }
+    if (kind === 'security' && !ancestor(c, from, mb)) { console.error('review gate: the full security review covers the whole change: --from base'); return 1; }
     const p = roundsPath(c, sha);
     fs.mkdirSync(path.dirname(p), { recursive: true });
     fs.writeFileSync(p, JSON.stringify([...readJson(p, []), { kind, from, to: sha, findings, date: new Date().toISOString() }], null, 2) + '\n');
@@ -509,9 +509,8 @@ function cli(argv) {
   const code = chain(c, sha, mb, 'code', 'code');
   const sec = chain(c, sha, mb, 'security', 'security-fix');
   const gap = !code ? 'the code review rounds do not cover every commit from the merge base to HEAD (round code --from base, then --from <last reviewed commit>)'
-    : !sec ? 'no final security review (round security --from base) with every later fix re-checked (round security-fix --from <last reviewed commit>)'
-      : code[code.length - 1].findings || sec[sec.length - 1].findings ? 'the last round on HEAD has findings: fix them, commit, review the fix diff'
-        : code.some((e) => e.findings && !ancestor(c, e.to, sec[0].to)) ? 'the security review ran before the last code round with findings: run it again (round security --from base) when no code blockers are open' : null;
+    : !sec ? 'no full security review (round security --from base) with every later fix re-checked (round security-fix --from <last reviewed commit>)'
+      : code[code.length - 1].findings || sec[sec.length - 1].findings ? 'the last round on HEAD has findings: fix them, commit, review the fix diff' : null;
   if (gap) { console.error(`review gate: ${gap}.`); return 1; }
   if (Math.max(fixRounds(code), fixRounds(sec)) > MAX_FIX_ROUNDS && !opt('--owner-accepted')) {
     console.error(`review gate: more than ${MAX_FIX_ROUNDS} fix rounds needs the owner decision card link (--owner-accepted <link>)`); return 1;
