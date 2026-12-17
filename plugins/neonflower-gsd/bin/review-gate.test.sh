@@ -246,6 +246,14 @@ git -C "$R" add -A; git -C "$R" commit -q -m links; review || fail "record links
 add docs/sub.md; rec docs-only && fail "a file imported by a symlinked prompt file is not docs-only"; git -C "$R" reset -q --hard HEAD~1
 add docs/guide.md; rec docs-only && fail "the target of a prompt symlink is not docs-only"; git -C "$R" reset -q --hard HEAD~1
 add docs/guides/a.md; rec docs-only && fail "a file in a folder a prompt symlink points to is not docs-only"; git -C "$R" reset -q --hard HEAD~1
+add sub.md; rec docs-only && fail "an import of a symlinked prompt file, from the link's folder, is not docs-only"; git -C "$R" reset -q --hard HEAD~1
+mkdir -p "$R/docs/o2" "$R/docs/o3" "$R/..hidden"; for d in docs/o2 docs/o3 ..hidden; do echo x > "$R/$d/a.md"; done; git -C "$R" add -A; git -C "$R" commit -q -m dirs
+for k in A B C; do
+  case $k in A) ln -s docs/o2 "$R/lnk2"; printf "@../lnk2/a.md\n" > "$R/.claude/x.md"; f=docs/o2/a.md;;
+    B) printf "@../docs/o3\n" > "$R/.claude/x.md"; ln -s docs/o3 "$R/templates"; f=docs/o3/a.md;; C) ln -s ../..hidden "$R/.claude/h"; f=..hidden/a.md;; esac
+  git -C "$R" add -A; git -C "$R" commit -q -m "case $k"; review || fail "record case $k"
+  add "$f"; rec docs-only && fail "$f (case $k: import through a link, imported folder, ..name folder) is not docs-only"; git -C "$R" reset -q --hard HEAD~2
+done; git -C "$R" reset -q --hard HEAD~1
 S="$(git -C "$R" rev-parse HEAD)"; mkdir -p "$R/notes.md"; git -C "$R" update-index --add --cacheinfo "160000,$S,notes.md"; git -C "$R" commit -q -m gitlink
 rec docs-only && fail "a submodule pointer named .md is not docs-only"
 git -C "$R" config diff.ignoreSubmodules all; git -C "$R" update-index --cacheinfo "160000,$(git -C "$R" rev-parse HEAD~2),notes.md"; git -C "$R" commit -q -m gitlink2

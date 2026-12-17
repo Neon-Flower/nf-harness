@@ -71,8 +71,10 @@ const MAX_IMPORT_REFS = 20000; // all prompt files together: more @-paths than t
 const MAX_DIR_LINKS = 200; // each followed folder symlink scans every path of the commit
 const MAX_TOTAL_BYTES = 64 << 20; // all prompt text read in one check
 const MAX_LINKED_PATHS = 200000; // all paths reached through folder symlinks together
+// a partial clone would fetch missing objects one by one: never fetch, and stop well before the hook's 30 s
+const objOpts = (c) => ({ cwd: c.dir, env: { ...envFor(c.gd), GIT_NO_LAZY_FETCH: '1' }, timeout: 10000, maxBuffer: 2 * MAX_TOTAL_BYTES });
 function blobs(c, ids) {
-  let out; try { out = execFileSync('git', ['cat-file', '--batch'], { cwd: c.dir, env: envFor(c.gd), input: ids.map((id) => `${id}\n`).join(''), stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 2 * MAX_TOTAL_BYTES }); } catch { return null; }
+  let out; try { out = execFileSync('git', ['cat-file', '--batch'], { ...objOpts(c), input: ids.map((id) => `${id}\n`).join(''), stdio: ['pipe', 'pipe', 'ignore'] }); } catch { return null; }
   const texts = new Map(); let o = 0;
   for (const id of ids) {
     const nl = out.indexOf(10, o); if (nl < 0) return null;
@@ -96,7 +98,7 @@ function docsTest(c, sha) {
   const imported = new Set();
   // prompt files and their text come from the commit itself: not from the cwd (a subfolder lists only itself), not the
   // 1 MiB output limit of git(), not quoted non-ASCII names
-  const ls = gitBig(c, ['ls-tree', '-r', '-z', '--full-tree', sha]);
+  let ls; try { ls = { out: execFileSync('git', ['ls-tree', '-r', '-z', '--full-tree', sha], { ...objOpts(c), stdio: ['ignore', 'pipe', 'ignore'] }) }; } catch { ls = null; }
   if (!ls) return () => false; // the commit cannot be listed: nothing counts as docs
   const blobId = new Map(); // path -> blob id at sha
   const links = new Set(); const special = new Set(); // symlinks; symlinks and submodule pointers are never docs
@@ -111,6 +113,8 @@ function docsTest(c, sha) {
   // a symlink at a prompt path, or one that makes a prompt folder (skills -> docs/sk), is a prompt file too
   let todo = [...blobId.keys()].filter((f) => (PROMPT.test(f) && f.endsWith('.md')) || (links.has(f) && PROMPT.test(`${f}/`)));
   const paths = [...blobId.keys()].sort(); // a folder's paths are one run in sorted order
+  const via = new Map(); // link target -> the link: its @-imports may resolve from either folder
+  const viaLink = (r) => { for (let i = r.indexOf('/'); i > 0; i = r.indexOf('/', i + 1)) if (links.has(r.slice(0, i))) return true; return false; };
   let refCount = 0; let bytes = 0; let linked = 0; const queued = new Set(todo); // each path is read once, however many links reach it
   for (let depth = 0; depth < 10 && todo.length; depth++) {
     const next = []; const texts = blobs(c, [...new Set(todo.map((f) => blobId.get(f)).filter(Boolean))]);
@@ -122,10 +126,16 @@ function docsTest(c, sha) {
       // a symlink's blob is its target: the agent loads the target, so it counts like an import
       const refs = links.has(f) ? [text] : [...text.matchAll(/(?:^|\s)@([^\s`'"()]+)/g)].map((m) => m[1]).filter((x) => !x.startsWith('~'));
       if ((refCount += refs.length) > MAX_IMPORT_REFS) return () => false;
-      for (const ref of refs) {
-        const r = path.relative(top, path.resolve(top, path.isAbsolute(ref) ? ref : path.join(path.dirname(f), ref)));
-        if (r.startsWith('..') || imported.has(r)) continue;
-        imported.add(r); push(r);
+      const bases = [path.dirname(f), ...(via.has(f) ? [path.dirname(via.get(f))] : [])];
+      for (const ref of refs) for (const base of bases) {
+        const r = path.relative(top, path.resolve(top, path.isAbsolute(ref) ? ref : path.join(base, ref)));
+        const outside = r === '..' || r.startsWith(`..${path.sep}`) || path.isAbsolute(r);
+        // a link out of the repo, or to a fixed path, loads what the checkout's place decides: fail closed
+        if (links.has(f) && (outside || path.isAbsolute(ref))) return () => false;
+        if (outside) continue;
+        if (!blobId.has(r) && viaLink(r)) return () => false; // a path through a folder symlink we did not follow
+        if (!imported.has(r)) { imported.add(r); push(r); }
+        if (links.has(f) && blobId.has(r)) via.set(r, f);
         if (!links.has(f) || blobId.has(r)) continue;
         const d = r ? `${r}/` : ''; // '' = a link to the repo root: every file is a prompt file
         if (dirs.length >= MAX_DIR_LINKS) return () => false;
