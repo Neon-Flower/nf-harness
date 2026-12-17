@@ -112,7 +112,7 @@ function docsTest(c, sha) {
   let todo = [...blobId.keys()].filter((f) => (PROMPT.test(f) && f.endsWith('.md')) || (links.has(f) && PROMPT.test(`${f}/`)));
   const paths = [...blobId.keys()].sort(); // a folder's paths are one run in sorted order
   let refCount = 0; let bytes = 0; let linked = 0; const queued = new Set(todo); // each path is read once, however many links reach it
-  for (let depth = 0; depth < 5 && todo.length; depth++) {
+  for (let depth = 0; depth < 10 && todo.length; depth++) {
     const next = []; const texts = blobs(c, [...new Set(todo.map((f) => blobId.get(f)).filter(Boolean))]);
     if (!texts) return () => false;
     for (const t of texts.values()) if ((bytes += t.length) > MAX_TOTAL_BYTES) return () => false;
@@ -140,6 +140,7 @@ function docsTest(c, sha) {
     }
     todo = next;
   }
+  if (todo.length) return () => false; // a chain of imports or links deeper than we read: fail closed
   return (f) => (f.endsWith('.md') || PLANNING_DATA.test(f)) && !PROMPT.test(f) && !imported.has(f) && !special.has(f)
     && !dirs.some((d) => f.startsWith(d)) && !extra.some((x) => f === x || f.startsWith(x.endsWith('/') ? x : `${x}/`));
 }

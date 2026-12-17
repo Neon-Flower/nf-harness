@@ -260,6 +260,10 @@ add docs/plain3.md; rec docs-only && fail "more @-paths than the cap make the do
 mkdir -p "$R/skills/links"; for i in $(seq 201); do ln -s "../../docs/l$i" "$R/skills/links/l$i"; mkdir -p "$R/docs/l$i"; echo x > "$R/docs/l$i/a.md"; done
 git -C "$R" add -A; git -C "$R" commit -q -m links201; review || fail "record links201"
 add docs/plain4.md; rec docs-only && fail "more folder links than the cap make the docs check fail closed"; git -C "$R" reset -q --hard HEAD~2
+mkdir -p "$R/docs/deep"; echo x > "$R/docs/deep/p.md"; ln -s ../c1 "$R/.claude/skills-c"
+for i in $(seq 1 11); do ln -s "c$((i + 1))" "$R/c$i"; done; ln -s docs/deep "$R/c12"
+git -C "$R" add -A; git -C "$R" commit -q -m chain; review || fail "record chain"
+add docs/deep/p.md; rec docs-only && fail "a link chain deeper than the levels read makes the docs check fail closed"; git -C "$R" reset -q --hard HEAD~2
 git clone -q --bare "$R" "$T/bare.git"
 denied "git push origin prompts-2" "$T/bare.git" || fail "a push from a bare git folder is not gated"
 mkdir -p "$R/skills/big"; head -c 5000000 /dev/zero | tr '\0' 'a' > "$R/skills/big/SKILL.md"; git -C "$R" add -A; git -C "$R" commit -q -m big-prompt; review || fail "record big-prompt"
