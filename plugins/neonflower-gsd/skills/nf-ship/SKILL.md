@@ -1,7 +1,7 @@
 ---
 name: nf-ship
 disable-model-invocation: true
-description: Ship ALL work of a GSD phase across every repo it touched – per repo docs updated (NN-DOCS.md gate), simplify, code review and one final security review with every finding fixed, local checks green; then one PR per repo (this repo through /gsd-ship), all linked; watch every PR's CI and fix until green; then ask whether to merge. Use for "/nf-ship N", "ship phase N", "ship it".
+description: Ship ALL work of a GSD phase across every repo it touched – per repo docs updated (NN-DOCS.md gate), simplify, one pass with every check (code review, security review, UX gate) in parallel on one commit and one fix round, local checks green; then one PR per repo (this repo through /gsd-ship), all linked; watch every PR's CI and fix until green; then ask whether to merge. Use for "/nf-ship N", "ship phase N", "ship it".
 argument-hint: "<phase number>"
 ---
 
@@ -40,18 +40,18 @@ Do steps 1–4 for **each repo in the list**, linked repos first, the planning r
 4. Commit: `docs(N): update docs` (in this repo; `NN-DOCS.md` in the planning repo).
 5. Gate: `bash "$NF/docs-gate.sh" {phase_dir}/NN-DOCS.md <base> <repo name>`. Exit 1: fix the docs or the row, then run it again. The repo's own `neonflower.check_commands` (step 4) checks the docs themselves; do not add another docs checker.
 
-## 1b. UX gate (every repo with `neonflower.ui_paths`)
-Run the Skill `gsd-nf-ux` mode `record`: each approved new or changed pattern (from `{NN}-UX.md` `## Proposals`, UX fixes made during verify) goes into the app's rules file in this PR and under `## Recorded`. Then:
-```bash
-node "$NF/ux-gate.cjs" --base <base>
-```
-Exit 1 prints each missing piece (no UX record for a UI diff, a fail row, an unknown rule id, a rule change without the right approver, an overdue hotfix prototype sync): fix it and run again. `ship-checks.sh` (step 4) runs the same gate, so the ship gate cannot pass without it. Quick tasks and hotfixes use the same gate through the product repo's pre-push hook and CI.
+## 1b. UX record (every repo with `neonflower.ui_paths`)
+Run the Skill `gsd-nf-ux` mode `record`: each approved new or changed pattern (from `{NN}-UX.md` `## Proposals`, UX fixes made during verify) goes into the app's rules file in this PR and under `## Recorded`. Commit it. The gate itself runs in the pass (step 3). `ship-checks.sh` (step 4) runs the same gate, so the ship gate cannot pass without it. Quick tasks and hotfixes use the same gate through the product repo's pre-push hook and CI.
 
 ## 2. Simplify
 Run the Skill `simplify` on this branch's changes (`git diff <base>...HEAD`). If files changed, commit: `refactor(N): simplify`.
 
-## 3. Code review and security review – fix all findings
-Run the Skill `gsd-nf-review` with args `<base>`: round 1 runs the `code-review` skill (`high --max-findings all <branch>`) on the whole change and classes findings blocking or minor; blocking ones are fixed by pattern in one commit (`fix(N): review findings`), and one check round verifies only those fixes (another only if a fix is wrong). Then one final security review (the `security-review` skill plus a fresh check against the Neon Flower security checklist) of the whole change; its fixes get a fix-diff code review and a fix-diff security re-check. More than 5 fix rounds in one loop: do not ship; it asks with one decision card (fix by hand / accept and ship / stop). It ends by recording the reviewed commit; `bin/review-gate.cjs` refuses `git push`, `gh pr create` and `gh pr ready` without that record. Any code commit after the record (step 4 formatter or fix, step 6 CI fix) needs one fix-diff round (code and security re-check) and a new record before its push. A docs-only commit after the record needs nothing.
+## 3. One pass: every check on one commit, one fix round
+Owner rule 2026-12-16: find all issues in one pass, not in serial find-fix rounds. The commit after step 2 is the **pass commit**. When the EM already ran the pass before the demo, the branch has its record (the EM's message names the commit; the records are in `<git common dir>/nf-reviews/`): `node "$NF/review-gate.cjs" check` exits 0 → this step is done; else the commits since that record (docs, simplify) get only nf-review step 7 (fix-diff check from the recorded commit, new record), never a second pass.
+1. **All checks at once on the pass commit:** the Skill `gsd-nf-review` with args `<base>` (it runs the code review and the security review of the whole change in parallel), and in the same pass, for a repo with `neonflower.ui_paths`, `node "$NF/ux-gate.cjs" --base <base>` (exit 1 prints each missing piece: no UX record for a UI diff, a fail row, an unknown rule id, a rule change without the right approver, an overdue hotfix prototype sync).
+2. **One sorted list:** the UX gate's findings and the EM's findings (live check and realistic cases on the same commit, sent in the EM's message) go into nf-review's one list, sorted blocking first. Do not start fixing before the list holds every check of the pass.
+3. **One fix round** for the whole list (`fix(N): review findings`), then nf-review checks the fix diff only (code and security), and the UX gate runs again when the fix touched UI. After that only critical or high findings block (and any security finding; the UX gate must still exit 0); the rest goes to the backlog todo. More than 5 fix rounds in one loop: do not ship; nf-review asks with one decision card (fix by hand / accept and ship / stop).
+It ends by recording the reviewed commit; `bin/review-gate.cjs` refuses `git push`, `gh pr create` and `gh pr ready` without that record. Any code commit after the record (step 4 formatter or fix, step 6 CI fix) needs one fix-diff check (code and security) and a new record before its push. A docs-only commit after the record needs nothing.
 
 ## 4. Local checks
 ```bash
@@ -69,7 +69,7 @@ A change in one repo that another repo depends on (a shared contract, a generate
 Run the step 1 gate (`docs-gate.sh`) again for each repo first. Do not open any PR while it fails.
 1. **Linked repos:** `git push -u <remote> <branch>` (always name the remote and branch), then
    `gh pr create --base <base branch> --head <branch> --title "Phase N: <phase name> (<repo name>)" --body "<what this repo's part does, 3–6 bullets>\n\nShips together with phase N in: <other repos>"`.
-2. **Planning repo:** run the Skill `gsd-ship` with args `N` in its work folder. The neonflower ship gate passes only because step 4 marked this exact commit green; if you committed after step 4, run step 4 again first. At its "Run a code review before merge?" question choose **Skip review** yourself: step 3 already reviewed the code (code and security). Answer no other question it would ask unless it is a real blocker.
+2. **Planning repo:** run the Skill `gsd-ship` with args `N` in its work folder. The neonflower ship gate passes only because step 4 marked this exact commit green; if you committed after step 4, run step 4 again first. At its "Run a code review before merge?" question choose **Skip review** yourself: step 3 already checked the code (code and security). Answer no other question it would ask unless it is a real blocker.
 3. **Link them:** add one line to every PR body with `gh pr edit <n> --repo <owner/name> --body-file <file>` (read the body first, append): `Ships together with: <url of each other PR>`.
 
 ## 6. Wait for CI on every PR, fix until green
@@ -77,7 +77,7 @@ Watch all PRs at once, in the background when the session supports it; it can ta
 ```bash
 gh pr checks <n> --repo <owner/name> --watch --interval 30
 ```
-- A check fails: read the log (`gh run view <run-id> --repo <owner/name> --log-failed`), fix it in that repo, run step 4 there, commit (`fix(N): ci <check name>`), run one `gsd-nf-review` fix-diff round on it (code review and security re-check of that diff only; the review gate needs a record for the new commit), push. Collect every failure of a round first and push each repo once per round: CI minutes are limited. At most 3 rounds, then stop and report each failing check with a one-line cause.
+- A check fails: read the log (`gh run view <run-id> --repo <owner/name> --log-failed`), fix it in that repo, run step 4 there, commit (`fix(N): ci <check name>`), run one `gsd-nf-review` fix-diff check on it (code and security of that diff only; the review gate needs a record for the new commit), push. Collect every failure of a round first and push each repo once per round: CI minutes are limited. At most 3 rounds, then stop and report each failing check with a one-line cause.
 - A failure that needs another PR of this phase merged first (CI builds against the other repo's main): do not change code. Note the order and continue.
 - A failure that is not the code (missing secret, quota, outage, flaky infrastructure): do not change code; tell the user in one line.
 
