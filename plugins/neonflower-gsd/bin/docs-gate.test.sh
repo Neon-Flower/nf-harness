@@ -28,4 +28,16 @@ git -C "$R" add -A && git -C "$R" commit -q -m "chore: config"
 gate && fail "custom docs_paths: docs/ no longer counts"
 add apps/docs/whats-new-unreleased.md
 gate || fail "custom docs_paths: whats-new file counts"
+# a gsd-tools whose config-get ignores arrays (capability type string), and the comma-separated form
+F="$T/fake/gsd-core/bin"; mkdir -p "$F"; echo 'process.exit(0)' > "$F/gsd-tools.cjs"
+git -C "$R" switch -q -c gsd/phase-8
+add src/other.ts
+gate_fake() { (cd "$R" && CLAUDE_CONFIG_DIR="$T/fake" bash "$G" "$D" main app >/dev/null 2>&1); }
+gate_fake || fail "array docs_paths must be read without gsd-tools"
+echo '{"neonflower":{"docs_paths":"apps/docs/whats-new-unreleased.md, other/"}}' > "$R/.planning/config.json"
+git -C "$R" add -A && git -C "$R" commit -q -m "chore: string config"
+gate_fake || fail "comma-separated docs_paths"
+echo '{"neonflower":{"docs_paths":["nowhere/"]}}' > "$R/.planning/config.json"
+git -C "$R" add -A && git -C "$R" commit -q -m "chore: other config"
+gate_fake && fail "docs_paths must really be read: no doc under nowhere/"
 echo "docs-gate self-test ok"
