@@ -68,6 +68,7 @@ const PLANNING_DATA = /^\.planning\/(?!(.*\/)?config\.json$).*\.(json|png|jpe?g|
 // hook timeout. null when git fails or the output cannot be read (the caller fails closed).
 const MAX_PROMPT_BYTES = 4 << 20;
 const MAX_IMPORT_REFS = 20000; // all prompt files together: more @-paths than this could outlast the hook timeout
+const MAX_DIR_LINKS = 200; // each followed folder symlink scans every path of the commit
 function blobs(c, ids) {
   let out; try { out = execFileSync('git', ['cat-file', '--batch'], { cwd: c.dir, env: envFor(c.gd), input: ids.map((id) => `${id}\n`).join(''), stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 1 << 30 }); } catch { return null; }
   const texts = new Map(); let o = 0;
@@ -80,7 +81,11 @@ function blobs(c, ids) {
   return texts;
 }
 // The docs test for this repo: also refuses the repo's neonflower.review_prompt_paths and files that a prompt file imports (@path).
+// Any error in it fails closed: the hook lets a call through when it crashes.
 function docsCheck(c, sha) {
+  try { return docsTest(c, sha); } catch { return () => false; }
+}
+function docsTest(c, sha) {
   const top = topOf(c) || c.dir;
   let j = {}; try { j = JSON.parse(fs.readFileSync(path.join(top, '.planning', 'config.json'), 'utf8')); } catch { /* none */ }
   let extra = (j.neonflower || {}).review_prompt_paths || j['neonflower.review_prompt_paths'] || [];
@@ -118,9 +123,10 @@ function docsCheck(c, sha) {
         imported.add(r); next.push(r);
         if (!links.has(f) || blobId.has(r)) continue;
         const d = r ? `${r}/` : ''; // '' = a link to the repo root: every file is a prompt file
+        if (dirs.length >= MAX_DIR_LINKS) return () => false;
         const inDir = [...blobId.keys()].filter((g) => g.startsWith(d));
         if (!inDir.length) return () => false; // a target we cannot follow (through another symlink, or missing): fail closed
-        dirs.push(d); next.push(...inDir);
+        dirs.push(d); for (const g of inDir) next.push(g); // a spread of 100k+ items overflows the stack
       }
     }
     todo = next;
