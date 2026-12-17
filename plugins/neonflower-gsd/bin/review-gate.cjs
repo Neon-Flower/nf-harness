@@ -69,8 +69,10 @@ const PLANNING_DATA = /^\.planning\/(?!(.*\/)?config\.json$).*\.(json|png|jpe?g|
 const MAX_PROMPT_BYTES = 4 << 20;
 const MAX_IMPORT_REFS = 20000; // all prompt files together: more @-paths than this could outlast the hook timeout
 const MAX_DIR_LINKS = 200; // each followed folder symlink scans every path of the commit
+const MAX_TOTAL_BYTES = 64 << 20; // all prompt text read in one check
+const MAX_LINKED_PATHS = 200000; // all paths reached through folder symlinks together
 function blobs(c, ids) {
-  let out; try { out = execFileSync('git', ['cat-file', '--batch'], { cwd: c.dir, env: envFor(c.gd), input: ids.map((id) => `${id}\n`).join(''), stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 1 << 30 }); } catch { return null; }
+  let out; try { out = execFileSync('git', ['cat-file', '--batch'], { cwd: c.dir, env: envFor(c.gd), input: ids.map((id) => `${id}\n`).join(''), stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 2 * MAX_TOTAL_BYTES }); } catch { return null; }
   const texts = new Map(); let o = 0;
   for (const id of ids) {
     const nl = out.indexOf(10, o); if (nl < 0) return null;
@@ -108,10 +110,13 @@ function docsTest(c, sha) {
   const dirs = []; // folders a prompt symlink points to: every file in them is a prompt file
   // a symlink at a prompt path, or one that makes a prompt folder (skills -> docs/sk), is a prompt file too
   let todo = [...blobId.keys()].filter((f) => (PROMPT.test(f) && f.endsWith('.md')) || (links.has(f) && PROMPT.test(`${f}/`)));
-  let refCount = 0;
+  const paths = [...blobId.keys()].sort(); // a folder's paths are one run in sorted order
+  let refCount = 0; let bytes = 0; let linked = 0; const queued = new Set(todo); // each path is read once, however many links reach it
   for (let depth = 0; depth < 5 && todo.length; depth++) {
     const next = []; const texts = blobs(c, [...new Set(todo.map((f) => blobId.get(f)).filter(Boolean))]);
     if (!texts) return () => false;
+    for (const t of texts.values()) if ((bytes += t.length) > MAX_TOTAL_BYTES) return () => false;
+    const push = (x) => { if (!queued.has(x)) { queued.add(x); next.push(x); } };
     for (const f of todo) {
       const text = texts.get(blobId.get(f)); if (text == null) continue; // not a file at sha
       // a symlink's blob is its target: the agent loads the target, so it counts like an import
@@ -120,13 +125,17 @@ function docsTest(c, sha) {
       for (const ref of refs) {
         const r = path.relative(top, path.resolve(top, path.isAbsolute(ref) ? ref : path.join(path.dirname(f), ref)));
         if (r.startsWith('..') || imported.has(r)) continue;
-        imported.add(r); next.push(r);
+        imported.add(r); push(r);
         if (!links.has(f) || blobId.has(r)) continue;
         const d = r ? `${r}/` : ''; // '' = a link to the repo root: every file is a prompt file
         if (dirs.length >= MAX_DIR_LINKS) return () => false;
-        const inDir = [...blobId.keys()].filter((g) => g.startsWith(d));
-        if (!inDir.length) return () => false; // a target we cannot follow (through another symlink, or missing): fail closed
-        dirs.push(d); for (const g of inDir) next.push(g); // a spread of 100k+ items overflows the stack
+        if (dirs.some((x) => d.startsWith(x))) continue; // inside a folder already followed
+        let lo = 0; let hi = paths.length;
+        while (lo < hi) { const m = (lo + hi) >> 1; if (paths[m] < d) lo = m + 1; else hi = m; }
+        let i = lo;
+        for (; i < paths.length && paths[i].startsWith(d); i++) { if (++linked > MAX_LINKED_PATHS) return () => false; push(paths[i]); }
+        if (i === lo) return () => false; // a target we cannot follow (through another symlink, or missing): fail closed
+        dirs.push(d);
       }
     }
     todo = next;
