@@ -34,7 +34,9 @@ function gitBig(c, args, ok = [0]) {
 }
 const exists = (c, ref) => git(c, 'show-ref', '--verify', '--quiet', ref) !== null;
 
-const topOf = (c) => (c.gd ? (path.basename(c.gd) === '.git' ? path.dirname(c.gd) : null) : git(c, 'rev-parse', '--show-toplevel'));
+const gdTop = (gd) => (gd && path.basename(gd) === '.git' ? path.dirname(gd) : null);
+// inside the .git folder there is no toplevel: take the work tree of the common git dir
+const topOf = (c) => (c.gd ? gdTop(c.gd) : git(c, 'rev-parse', '--show-toplevel') || gdTop(git(c, 'rev-parse', '--path-format=absolute', '--git-common-dir')));
 function gated(c) {
   const top = topOf(c);
   if (!top) return Boolean(c.gd); // an unusual git dir: fail closed
@@ -55,7 +57,7 @@ function base(c, override) {
 
 // Files the commit changes against the base (a rename lists both paths); null when there is no base.
 function changed(c, sha, b) {
-  const out = b && git(c, 'diff', '--no-renames', '--name-only', `${b}...${sha}`);
+  const out = b && git(c, 'diff', '--no-renames', '--no-relative', '--name-only', `${b}...${sha}`);
   return out == null ? null : out.split('\n').filter(Boolean);
 }
 // Prompt files are code for the agents that load them: they need both reviews. Docs = any other .md file.
@@ -63,19 +65,23 @@ const PROMPT = /(^|\/)((SKILL|AGENTS|GEMINI)\.md|CLAUDE[^/]*\.md|security-checkl
 // GSD state and evidence under .planning/ (state.json, screenshots) are docs too; any config.json there stays code (it holds the gates).
 const PLANNING_DATA = /^\.planning\/(?!(.*\/)?config\.json$).*\.(json|png|jpe?g|webp)$/i;
 // The docs test for this repo: also refuses the repo's neonflower.review_prompt_paths and files that a prompt file imports (@path).
-function docsCheck(c) {
+function docsCheck(c, sha) {
   const top = topOf(c) || c.dir;
   let j = {}; try { j = JSON.parse(fs.readFileSync(path.join(top, '.planning', 'config.json'), 'utf8')); } catch { /* none */ }
   let extra = (j.neonflower || {}).review_prompt_paths || j['neonflower.review_prompt_paths'] || [];
   if (typeof extra === 'string') extra = extra.split(',');
   extra = extra.map((x) => String(x).trim().replace(/^\.\//, '')).filter(Boolean);
   const imported = new Set();
-  // from a subfolder ls-files lists only that folder, relative to it: the @-imports of prompt files elsewhere went unseen
-  let todo = (git({ ...c, dir: top }, 'ls-files') || '').split('\n').filter((f) => PROMPT.test(f) && f.endsWith('.md'));
+  // prompt files and their text come from the commit itself: not from the cwd (a subfolder lists only itself), not the
+  // 1 MiB output limit of git(), not quoted non-ASCII names
+  const ls = gitBig(c, ['ls-tree', '-r', '-z', '--full-tree', '--name-only', sha]);
+  if (!ls) return () => false; // the commit cannot be listed: nothing counts as docs
+  let todo = String(ls.out).split('\0').filter((f) => PROMPT.test(f) && f.endsWith('.md'));
   for (let depth = 0; depth < 5 && todo.length; depth++) {
     const next = [];
     for (const f of todo) {
-      let text = ''; try { text = fs.readFileSync(path.join(top, f), 'utf8'); } catch { continue; }
+      const blob = gitBig(c, ['cat-file', 'blob', `${sha}:${f}`]); if (!blob) continue;
+      const text = String(blob.out);
       for (const m of text.matchAll(/(?:^|\s)@([^\s`'"()]+)/g)) {
         if (m[1].startsWith('~')) continue;
         const r = path.relative(top, path.resolve(top, path.isAbsolute(m[1]) ? m[1] : path.join(path.dirname(f), m[1])));
@@ -103,12 +109,12 @@ function syncedTree(c, from, sha) {
 }
 function fixFiles(c, from, sha) {
   const t = syncedTree(c, from, sha);
-  const out = t && git(c, 'diff', '--no-renames', '--name-only', t, sha);
+  const out = t && git(c, 'diff', '--no-renames', '--no-relative', '--name-only', t, sha);
   return out == null ? null : out.split('\n').filter(Boolean);
 }
 // The nearest ancestor of sha (after the base) with a passing record, when only docs files changed since it.
 function docsSinceRecord(c, sha) {
-  const b = base(c); const docs = docsCheck(c);
+  const b = base(c); const docs = docsCheck(c, sha);
   const revs = (git(c, 'rev-list', '--max-count=1000', sha, ...(b ? [`^${b}`] : [])) || '').split('\n').filter(Boolean).slice(1);
   for (const r of revs) {
     if (!recorded(c, r)) continue;
@@ -413,7 +419,7 @@ function cli(argv) {
     if (since) { write(c, sha, { docs_only: true, after: since.after, note: `docs-only since the record of ${since.after.slice(0, 9)}, no review`, files: since.files }); return 0; }
     const files = changed(c, sha, b);
     if (files == null) { console.error('review gate: no base branch found (origin/HEAD, origin/main, origin/master). Pass --base <ref>.'); return 1; }
-    const docs = docsCheck(c); const bad = files.filter((f) => !docs(f));
+    const docs = docsCheck(c, sha); const bad = files.filter((f) => !docs(f));
     if (bad.length) { console.error(`review gate: not docs-only, these need both reviews: ${bad.join(', ')}`); return 1; }
     write(c, sha, { docs_only: true, note: 'docs-only, no review', files });
     return 0;

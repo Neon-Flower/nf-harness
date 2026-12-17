@@ -227,6 +227,18 @@ done
 add docs/imported.md; denied "git push origin prompts-1" "$R/docs" || fail "an imported prompt file pushed from a subfolder needs a review"
 (cd "$R/docs" && node "$G" docs-only >/dev/null 2>&1) && fail "docs-only from a subfolder must still see @-imports"
 git -C "$R" reset -q --hard HEAD~1
+# a listing over 1 MiB, a non-ASCII folder, diff.relative and a push from inside .git do not open the gate
+git -C "$R" switch -q -c prompts-2 prompts-1
+mkdir -p "$R/ż" "$R/docs"; echo x > "$R/docs/readme.md"; printf 'See @../docs/imp2.md\n' > "$R/ż/CLAUDE.md"; E="$(git -C "$R" hash-object -w /dev/null)"
+for i in $(seq 25000); do printf '100644 blob %s\tfile-with-a-long-name-to-fill-the-ls-files-listing-%06d.txt\n' "$E" "$i"; done > "$T/bulk"
+git -C "$R" read-tree --prefix=bulk/ "$(git -C "$R" mktree < "$T/bulk")" && git -C "$R" checkout -q -- bulk
+git -C "$R" add -A; git -C "$R" commit -q -m bulk; review || fail "record prompts-2"
+add docs/imported.md; rec docs-only && fail "an imported file in a repo with a big listing is not docs-only"; git -C "$R" reset -q --hard HEAD~1
+add docs/imp2.md; rec docs-only && fail "a file imported from a non-ASCII folder is not docs-only"; git -C "$R" reset -q --hard HEAD~1
+git -C "$R" config diff.relative true; add src/rel.ts
+(cd "$R/docs" && node "$G" docs-only >/dev/null 2>&1) && fail "diff.relative must not hide a code change from docs-only"
+denied "git push origin prompts-2" "$R/.git" || fail "a push from inside .git needs a review"
+git -C "$R" config --unset diff.relative; git -C "$R" reset -q --hard HEAD~1; git -C "$R" switch -q prompts-1
 add docs/plain.md; denied "git push origin prompts-1" && fail "a plain docs .md after a record passes"
 git -C "$R" reset -q --hard HEAD~1
 # 3 and 5. fix-diff prints big diffs and does not hide -diff or binary files
