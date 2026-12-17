@@ -224,6 +224,64 @@ review || fail "record prompts-1"
 for f in fragments/x.md CLAUDE.local.md .claude/rules/a.md .planning/run.sh .planning/security-checklist.md templates/security-checklist.md docs/imported.md docs/prompts/a.md GEMINI.md .github/copilot.md; do
   add "$f"; denied "git push origin prompts-1" || fail "$f after a record needs a review (2)"; rec docs-only && fail "$f is not docs-only (2)"; git -C "$R" reset -q --hard HEAD~1
 done
+add docs/imported.md; denied "git push origin prompts-1" "$R/docs" || fail "an imported prompt file pushed from a subfolder needs a review"
+(cd "$R/docs" && node "$G" docs-only >/dev/null 2>&1) && fail "docs-only from a subfolder must still see @-imports"
+git -C "$R" reset -q --hard HEAD~1
+# a listing over 1 MiB, a non-ASCII folder, diff.relative and a push from inside .git do not open the gate
+git -C "$R" switch -q -c prompts-2 prompts-1
+mkdir -p "$R/ż" "$R/docs"; echo x > "$R/docs/readme.md"; printf 'See @../docs/imp2.md\n' > "$R/ż/CLAUDE.md"; E="$(git -C "$R" hash-object -w /dev/null)"
+for i in $(seq 25000); do printf '100644 blob %s\tfile-with-a-long-name-to-fill-the-ls-files-listing-%06d.txt\n' "$E" "$i"; done > "$T/bulk"
+git -C "$R" read-tree --prefix=bulk/ "$(git -C "$R" mktree < "$T/bulk")" && git -C "$R" checkout -q -- bulk
+git -C "$R" add -A; git -C "$R" commit -q -m bulk; review || fail "record prompts-2"
+add docs/imported.md; rec docs-only && fail "an imported file in a repo with a big listing is not docs-only"; git -C "$R" reset -q --hard HEAD~1
+add docs/imp2.md; rec docs-only && fail "a file imported from a non-ASCII folder is not docs-only"; git -C "$R" reset -q --hard HEAD~1
+git -C "$R" config diff.relative true; add src/rel.ts
+(cd "$R/docs" && node "$G" docs-only >/dev/null 2>&1) && fail "diff.relative must not hide a code change from docs-only"
+denied "git push origin prompts-2" "$R/.git" || fail "a push from inside .git needs a review"
+git -C "$R" config --unset diff.relative; git -C "$R" reset -q --hard HEAD~1
+# symlinked prompt files and folders, submodule pointers, a bare clone, a huge prompt file
+mkdir -p "$R/docs/guides"; printf 'See @sub.md\n' > "$R/docs/guide.md"; echo x > "$R/docs/guides/a.md"
+ln -s docs/guide.md "$R/AGENTS.md"; mkdir -p "$R/.claude"; ln -s ../docs/guides "$R/.claude/rules"
+git -C "$R" add -A; git -C "$R" commit -q -m links; review || fail "record links"
+add docs/sub.md; rec docs-only && fail "a file imported by a symlinked prompt file is not docs-only"; git -C "$R" reset -q --hard HEAD~1
+add docs/guide.md; rec docs-only && fail "the target of a prompt symlink is not docs-only"; git -C "$R" reset -q --hard HEAD~1
+add docs/guides/a.md; rec docs-only && fail "a file in a folder a prompt symlink points to is not docs-only"; git -C "$R" reset -q --hard HEAD~1
+add sub.md; rec docs-only && fail "an import of a symlinked prompt file, from the link's folder, is not docs-only"; git -C "$R" reset -q --hard HEAD~1
+mkdir -p "$R/docs/o2" "$R/docs/o3" "$R/..hidden"; for d in docs/o2 docs/o3 ..hidden; do echo x > "$R/$d/a.md"; done; git -C "$R" add -A; git -C "$R" commit -q -m dirs
+for k in A B C; do
+  case $k in A) ln -s docs/o2 "$R/lnk2"; printf "@../lnk2/a.md\n" > "$R/.claude/x.md"; f=docs/o2/a.md;;
+    B) printf "@../docs/o3\n" > "$R/.claude/x.md"; ln -s docs/o3 "$R/templates"; f=docs/o3/a.md;; C) ln -s ../..hidden "$R/.claude/h"; f=..hidden/a.md;; esac
+  git -C "$R" add -A; git -C "$R" commit -q -m "case $k"; review || fail "record case $k"
+  add "$f"; rec docs-only && fail "$f (case $k: import through a link, imported folder, ..name folder) is not docs-only"; git -C "$R" reset -q --hard HEAD~2
+done; git -C "$R" reset -q --hard HEAD~1
+S="$(git -C "$R" rev-parse HEAD)"; mkdir -p "$R/notes.md"; git -C "$R" update-index --add --cacheinfo "160000,$S,notes.md"; git -C "$R" commit -q -m gitlink
+rec docs-only && fail "a submodule pointer named .md is not docs-only"
+git -C "$R" config diff.ignoreSubmodules all; git -C "$R" update-index --cacheinfo "160000,$(git -C "$R" rev-parse HEAD~2),notes.md"; git -C "$R" commit -q -m gitlink2
+(cd "$R" && node "$G" check) && fail "diff.ignoreSubmodules must not hide a submodule change"
+git -C "$R" config --unset diff.ignoreSubmodules; git -C "$R" reset -q --hard HEAD~2
+mkdir -p "$R/.github"; for l in 'skills:docs/other' '.github/rules:..' 'GEMINI.md:lnk/a.md'; do
+  mkdir -p "$R/docs/other"; echo x > "$R/docs/other/a.md"; ln -s "${l#*:}" "$R/${l%%:*}"; ln -s docs/other "$R/lnk"; git -C "$R" add -A; git -C "$R" commit -q -m "link $l"; review || fail "record link $l"
+  add docs/other/a.md; rec docs-only && fail "docs/other/a.md behind the symlink $l is not docs-only"; git -C "$R" reset -q --hard HEAD~2
+done
+mkdir -p "$R/skills/many"; for i in $(seq 21000); do printf '@a%d ' "$i"; done > "$R/skills/many/SKILL.md"; git -C "$R" add -A; git -C "$R" commit -q -m many; review || fail "record many"
+add docs/plain3.md; rec docs-only && fail "more @-paths than the cap make the docs check fail closed"; git -C "$R" reset -q --hard HEAD~2
+mkdir -p "$R/skills/links"; for i in $(seq 201); do ln -s "../../docs/l$i" "$R/skills/links/l$i"; mkdir -p "$R/docs/l$i"; echo x > "$R/docs/l$i/a.md"; done
+git -C "$R" add -A; git -C "$R" commit -q -m links201; review || fail "record links201"
+add docs/plain4.md; rec docs-only && fail "more folder links than the cap make the docs check fail closed"; git -C "$R" reset -q --hard HEAD~2
+mkdir -p "$R/docs/deep"; echo x > "$R/docs/deep/p.md"; ln -s ../c1 "$R/.claude/skills-c"
+for i in $(seq 1 11); do ln -s "c$((i + 1))" "$R/c$i"; done; ln -s docs/deep "$R/c12"
+git -C "$R" add -A; git -C "$R" commit -q -m chain; review || fail "record chain"
+add docs/deep/p.md; rec docs-only && fail "a link chain deeper than the levels read makes the docs check fail closed"; git -C "$R" reset -q --hard HEAD~2
+# a target scanned before its link, and two links to one target: the target's @-imports resolve from every link's folder
+mkdir -p "$R/A" "$R/Y" "$R/Z"; echo '@x.md' > "$R/A/SKILL.md"; ln -s ../A/SKILL.md "$R/Y/CLAUDE.md"; ln -s ../A/SKILL.md "$R/Z/CLAUDE.md"
+git -C "$R" add -A; git -C "$R" commit -q -m shared; review || fail "record shared"
+for f in A/x.md Y/x.md Z/x.md; do add "$f"; rec docs-only && fail "$f (imported through a link that sorts after its target, or one of two links) is not docs-only"; git -C "$R" reset -q --hard HEAD~1; done
+git -C "$R" reset -q --hard HEAD~2
+git clone -q --bare "$R" "$T/bare.git"
+denied "git push origin prompts-2" "$T/bare.git" || fail "a push from a bare git folder is not gated"
+mkdir -p "$R/skills/big"; head -c 5000000 /dev/zero | tr '\0' 'a' > "$R/skills/big/SKILL.md"; git -C "$R" add -A; git -C "$R" commit -q -m big-prompt; review || fail "record big-prompt"
+add docs/plain2.md; rec docs-only && fail "a prompt file over the size cap makes the docs check fail closed"
+git -C "$R" reset -q --hard HEAD~2; git -C "$R" switch -q prompts-1
 add docs/plain.md; denied "git push origin prompts-1" && fail "a plain docs .md after a record passes"
 git -C "$R" reset -q --hard HEAD~1
 # 3 and 5. fix-diff prints big diffs and does not hide -diff or binary files
