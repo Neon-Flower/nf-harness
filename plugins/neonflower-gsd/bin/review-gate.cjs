@@ -67,6 +67,7 @@ const PLANNING_DATA = /^\.planning\/(?!(.*\/)?config\.json$).*\.(json|png|jpe?g|
 // The text of each blob id, from one git process: a process per file, or a lookup by path in a huge folder, ran past the
 // hook timeout. null when git fails or the output cannot be read (the caller fails closed).
 const MAX_PROMPT_BYTES = 4 << 20;
+const MAX_IMPORT_REFS = 20000; // all prompt files together: more @-paths than this could outlast the hook timeout
 function blobs(c, ids) {
   let out; try { out = execFileSync('git', ['cat-file', '--batch'], { cwd: c.dir, env: envFor(c.gd), input: ids.map((id) => `${id}\n`).join(''), stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 1 << 30 }); } catch { return null; }
   const texts = new Map(); let o = 0;
@@ -100,7 +101,9 @@ function docsCheck(c, sha) {
     if (type === 'blob') blobId.set(f, id);
   }
   const dirs = []; // folders a prompt symlink points to: every file in them is a prompt file
-  let todo = [...blobId.keys()].filter((f) => PROMPT.test(f) && (f.endsWith('.md') || links.has(f)));
+  // a symlink at a prompt path, or one that makes a prompt folder (skills -> docs/sk), is a prompt file too
+  let todo = [...blobId.keys()].filter((f) => (PROMPT.test(f) && f.endsWith('.md')) || (links.has(f) && PROMPT.test(`${f}/`)));
+  let refCount = 0;
   for (let depth = 0; depth < 5 && todo.length; depth++) {
     const next = []; const texts = blobs(c, [...new Set(todo.map((f) => blobId.get(f)).filter(Boolean))]);
     if (!texts) return () => false;
@@ -108,11 +111,16 @@ function docsCheck(c, sha) {
       const text = texts.get(blobId.get(f)); if (text == null) continue; // not a file at sha
       // a symlink's blob is its target: the agent loads the target, so it counts like an import
       const refs = links.has(f) ? [text] : [...text.matchAll(/(?:^|\s)@([^\s`'"()]+)/g)].map((m) => m[1]).filter((x) => !x.startsWith('~'));
+      if ((refCount += refs.length) > MAX_IMPORT_REFS) return () => false;
       for (const ref of refs) {
         const r = path.relative(top, path.resolve(top, path.isAbsolute(ref) ? ref : path.join(path.dirname(f), ref)));
         if (r.startsWith('..') || imported.has(r)) continue;
         imported.add(r); next.push(r);
-        if (links.has(f) && !blobId.has(r)) { dirs.push(`${r}/`); for (const g of blobId.keys()) if (g.startsWith(`${r}/`)) next.push(g); }
+        if (!links.has(f) || blobId.has(r)) continue;
+        const d = r ? `${r}/` : ''; // '' = a link to the repo root: every file is a prompt file
+        const inDir = [...blobId.keys()].filter((g) => g.startsWith(d));
+        if (!inDir.length) return () => false; // a target we cannot follow (through another symlink, or missing): fail closed
+        dirs.push(d); next.push(...inDir);
       }
     }
     todo = next;

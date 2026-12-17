@@ -251,6 +251,12 @@ rec docs-only && fail "a submodule pointer named .md is not docs-only"
 git -C "$R" config diff.ignoreSubmodules all; git -C "$R" update-index --cacheinfo "160000,$(git -C "$R" rev-parse HEAD~2),notes.md"; git -C "$R" commit -q -m gitlink2
 (cd "$R" && node "$G" check) && fail "diff.ignoreSubmodules must not hide a submodule change"
 git -C "$R" config --unset diff.ignoreSubmodules; git -C "$R" reset -q --hard HEAD~2
+mkdir -p "$R/.github"; for l in 'skills:docs/other' '.github/rules:..' 'GEMINI.md:lnk/a.md'; do
+  mkdir -p "$R/docs/other"; echo x > "$R/docs/other/a.md"; ln -s "${l#*:}" "$R/${l%%:*}"; ln -s docs/other "$R/lnk"; git -C "$R" add -A; git -C "$R" commit -q -m "link $l"; review || fail "record link $l"
+  add docs/other/a.md; rec docs-only && fail "docs/other/a.md behind the symlink $l is not docs-only"; git -C "$R" reset -q --hard HEAD~2
+done
+mkdir -p "$R/skills/many"; for i in $(seq 21000); do printf '@a%d ' "$i"; done > "$R/skills/many/SKILL.md"; git -C "$R" add -A; git -C "$R" commit -q -m many; review || fail "record many"
+add docs/plain3.md; rec docs-only && fail "more @-paths than the cap make the docs check fail closed"; git -C "$R" reset -q --hard HEAD~2
 git clone -q --bare "$R" "$T/bare.git"
 denied "git push origin prompts-2" "$T/bare.git" || fail "a push from a bare git folder is not gated"
 mkdir -p "$R/skills/big"; head -c 5000000 /dev/zero | tr '\0' 'a' > "$R/skills/big/SKILL.md"; git -C "$R" add -A; git -C "$R" commit -q -m big-prompt; review || fail "record big-prompt"
