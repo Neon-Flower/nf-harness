@@ -39,7 +39,7 @@ const gdTop = (gd) => (gd && path.basename(gd) === '.git' ? path.dirname(gd) : n
 const topOf = (c) => (c.gd ? gdTop(c.gd) : git(c, 'rev-parse', '--show-toplevel') || gdTop(git(c, 'rev-parse', '--path-format=absolute', '--git-common-dir')));
 function gated(c) {
   const top = topOf(c);
-  if (!top) return Boolean(c.gd); // an unusual git dir: fail closed
+  if (!top) return Boolean(c.gd) || git(c, 'rev-parse', '--is-inside-git-dir') === 'true'; // an unusual git dir: fail closed
   const cfg = path.join(top, '.planning', 'config.json');
   if (!fs.existsSync(cfg)) return false;
   try {
@@ -57,7 +57,7 @@ function base(c, override) {
 
 // Files the commit changes against the base (a rename lists both paths); null when there is no base.
 function changed(c, sha, b) {
-  const out = b && git(c, 'diff', '--no-renames', '--no-relative', '--name-only', `${b}...${sha}`);
+  const out = b && git(c, 'diff', '--no-renames', '--no-relative', '--ignore-submodules=none', '--name-only', `${b}...${sha}`);
   return out == null ? null : out.split('\n').filter(Boolean);
 }
 // Prompt files are code for the agents that load them: they need both reviews. Docs = any other .md file.
@@ -66,12 +66,14 @@ const PROMPT = /(^|\/)((SKILL|AGENTS|GEMINI)\.md|CLAUDE[^/]*\.md|security-checkl
 const PLANNING_DATA = /^\.planning\/(?!(.*\/)?config\.json$).*\.(json|png|jpe?g|webp)$/i;
 // The text of each blob id, from one git process: a process per file, or a lookup by path in a huge folder, ran past the
 // hook timeout. null when git fails or the output cannot be read (the caller fails closed).
+const MAX_PROMPT_BYTES = 4 << 20;
 function blobs(c, ids) {
   let out; try { out = execFileSync('git', ['cat-file', '--batch'], { cwd: c.dir, env: envFor(c.gd), input: ids.map((id) => `${id}\n`).join(''), stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 1 << 30 }); } catch { return null; }
   const texts = new Map(); let o = 0;
   for (const id of ids) {
     const nl = out.indexOf(10, o); if (nl < 0) return null;
     const m = out.subarray(o, nl).toString().match(/^([0-9a-f]{40,64}) blob (\d+)$/); if (!m || m[1] !== id) return null;
+    if (Number(m[2]) > MAX_PROMPT_BYTES) return null; // scanning it could outlast the hook timeout
     o = nl + 1; texts.set(id, out.subarray(o, o + Number(m[2])).toString()); o += Number(m[2]) + 1;
   }
   return texts;
@@ -89,25 +91,34 @@ function docsCheck(c, sha) {
   const ls = gitBig(c, ['ls-tree', '-r', '-z', '--full-tree', sha]);
   if (!ls) return () => false; // the commit cannot be listed: nothing counts as docs
   const blobId = new Map(); // path -> blob id at sha
+  const links = new Set(); const special = new Set(); // symlinks; symlinks and submodule pointers are never docs
   for (const e of String(ls.out).split('\0')) {
-    const t = e.indexOf('\t'); const [, type, id] = e.slice(0, t).split(' ');
-    if (t > 0 && type === 'blob') blobId.set(e.slice(t + 1), id);
+    const t = e.indexOf('\t'); if (t < 0) continue;
+    const [mode, type, id] = e.slice(0, t).split(' '); const f = e.slice(t + 1);
+    if (mode === '120000' || type === 'commit') special.add(f);
+    if (mode === '120000') links.add(f);
+    if (type === 'blob') blobId.set(f, id);
   }
-  let todo = [...blobId.keys()].filter((f) => PROMPT.test(f) && f.endsWith('.md'));
+  const dirs = []; // folders a prompt symlink points to: every file in them is a prompt file
+  let todo = [...blobId.keys()].filter((f) => PROMPT.test(f) && (f.endsWith('.md') || links.has(f)));
   for (let depth = 0; depth < 5 && todo.length; depth++) {
     const next = []; const texts = blobs(c, [...new Set(todo.map((f) => blobId.get(f)).filter(Boolean))]);
     if (!texts) return () => false;
     for (const f of todo) {
       const text = texts.get(blobId.get(f)); if (text == null) continue; // not a file at sha
-      for (const m of text.matchAll(/(?:^|\s)@([^\s`'"()]+)/g)) {
-        if (m[1].startsWith('~')) continue;
-        const r = path.relative(top, path.resolve(top, path.isAbsolute(m[1]) ? m[1] : path.join(path.dirname(f), m[1])));
-        if (!r.startsWith('..') && !imported.has(r)) { imported.add(r); next.push(r); }
+      // a symlink's blob is its target: the agent loads the target, so it counts like an import
+      const refs = links.has(f) ? [text] : [...text.matchAll(/(?:^|\s)@([^\s`'"()]+)/g)].map((m) => m[1]).filter((x) => !x.startsWith('~'));
+      for (const ref of refs) {
+        const r = path.relative(top, path.resolve(top, path.isAbsolute(ref) ? ref : path.join(path.dirname(f), ref)));
+        if (r.startsWith('..') || imported.has(r)) continue;
+        imported.add(r); next.push(r);
+        if (links.has(f) && !blobId.has(r)) { dirs.push(`${r}/`); for (const g of blobId.keys()) if (g.startsWith(`${r}/`)) next.push(g); }
       }
     }
     todo = next;
   }
-  return (f) => (f.endsWith('.md') || PLANNING_DATA.test(f)) && !PROMPT.test(f) && !imported.has(f) && !extra.some((x) => f === x || f.startsWith(x.endsWith('/') ? x : `${x}/`));
+  return (f) => (f.endsWith('.md') || PLANNING_DATA.test(f)) && !PROMPT.test(f) && !imported.has(f) && !special.has(f)
+    && !dirs.some((d) => f.startsWith(d)) && !extra.some((x) => f === x || f.startsWith(x.endsWith('/') ? x : `${x}/`));
 }
 const recordPath = (c, sha) => path.join(git(c, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'nf-reviews', `${sha}.json`);
 
@@ -126,7 +137,7 @@ function syncedTree(c, from, sha) {
 }
 function fixFiles(c, from, sha) {
   const t = syncedTree(c, from, sha);
-  const out = t && git(c, 'diff', '--no-renames', '--no-relative', '--name-only', t, sha);
+  const out = t && git(c, 'diff', '--no-renames', '--no-relative', '--ignore-submodules=none', '--name-only', t, sha);
   return out == null ? null : out.split('\n').filter(Boolean);
 }
 // The nearest ancestor of sha (after the base) with a passing record, when only docs files changed since it.

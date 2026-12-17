@@ -238,7 +238,24 @@ add docs/imp2.md; rec docs-only && fail "a file imported from a non-ASCII folder
 git -C "$R" config diff.relative true; add src/rel.ts
 (cd "$R/docs" && node "$G" docs-only >/dev/null 2>&1) && fail "diff.relative must not hide a code change from docs-only"
 denied "git push origin prompts-2" "$R/.git" || fail "a push from inside .git needs a review"
-git -C "$R" config --unset diff.relative; git -C "$R" reset -q --hard HEAD~1; git -C "$R" switch -q prompts-1
+git -C "$R" config --unset diff.relative; git -C "$R" reset -q --hard HEAD~1
+# symlinked prompt files and folders, submodule pointers, a bare clone, a huge prompt file
+mkdir -p "$R/docs/guides"; printf 'See @sub.md\n' > "$R/docs/guide.md"; echo x > "$R/docs/guides/a.md"
+ln -s docs/guide.md "$R/AGENTS.md"; mkdir -p "$R/.claude"; ln -s ../docs/guides "$R/.claude/rules"
+git -C "$R" add -A; git -C "$R" commit -q -m links; review || fail "record links"
+add docs/sub.md; rec docs-only && fail "a file imported by a symlinked prompt file is not docs-only"; git -C "$R" reset -q --hard HEAD~1
+add docs/guide.md; rec docs-only && fail "the target of a prompt symlink is not docs-only"; git -C "$R" reset -q --hard HEAD~1
+add docs/guides/a.md; rec docs-only && fail "a file in a folder a prompt symlink points to is not docs-only"; git -C "$R" reset -q --hard HEAD~1
+S="$(git -C "$R" rev-parse HEAD)"; mkdir -p "$R/notes.md"; git -C "$R" update-index --add --cacheinfo "160000,$S,notes.md"; git -C "$R" commit -q -m gitlink
+rec docs-only && fail "a submodule pointer named .md is not docs-only"
+git -C "$R" config diff.ignoreSubmodules all; git -C "$R" update-index --cacheinfo "160000,$(git -C "$R" rev-parse HEAD~2),notes.md"; git -C "$R" commit -q -m gitlink2
+(cd "$R" && node "$G" check) && fail "diff.ignoreSubmodules must not hide a submodule change"
+git -C "$R" config --unset diff.ignoreSubmodules; git -C "$R" reset -q --hard HEAD~2
+git clone -q --bare "$R" "$T/bare.git"
+denied "git push origin prompts-2" "$T/bare.git" || fail "a push from a bare git folder is not gated"
+mkdir -p "$R/skills/big"; head -c 5000000 /dev/zero | tr '\0' 'a' > "$R/skills/big/SKILL.md"; git -C "$R" add -A; git -C "$R" commit -q -m big-prompt; review || fail "record big-prompt"
+add docs/plain2.md; rec docs-only && fail "a prompt file over the size cap makes the docs check fail closed"
+git -C "$R" reset -q --hard HEAD~2; git -C "$R" switch -q prompts-1
 add docs/plain.md; denied "git push origin prompts-1" && fail "a plain docs .md after a record passes"
 git -C "$R" reset -q --hard HEAD~1
 # 3 and 5. fix-diff prints big diffs and does not hide -diff or binary files
