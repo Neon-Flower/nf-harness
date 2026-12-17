@@ -64,6 +64,18 @@ function changed(c, sha, b) {
 const PROMPT = /(^|\/)((SKILL|AGENTS|GEMINI)\.md|CLAUDE[^/]*\.md|security-checklist\.md)$|(^|\/)(agents|commands|skills|hooks|fragments|templates|prompts|rules|workflows|references)\/|^\.(claude|github)\//;
 // GSD state and evidence under .planning/ (state.json, screenshots) are docs too; any config.json there stays code (it holds the gates).
 const PLANNING_DATA = /^\.planning\/(?!(.*\/)?config\.json$).*\.(json|png|jpe?g|webp)$/i;
+// The text of each blob id, from one git process: a process per file, or a lookup by path in a huge folder, ran past the
+// hook timeout. null when git fails or the output cannot be read (the caller fails closed).
+function blobs(c, ids) {
+  let out; try { out = execFileSync('git', ['cat-file', '--batch'], { cwd: c.dir, env: envFor(c.gd), input: ids.map((id) => `${id}\n`).join(''), stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 1 << 30 }); } catch { return null; }
+  const texts = new Map(); let o = 0;
+  for (const id of ids) {
+    const nl = out.indexOf(10, o); if (nl < 0) return null;
+    const m = out.subarray(o, nl).toString().match(/^([0-9a-f]{40,64}) blob (\d+)$/); if (!m || m[1] !== id) return null;
+    o = nl + 1; texts.set(id, out.subarray(o, o + Number(m[2])).toString()); o += Number(m[2]) + 1;
+  }
+  return texts;
+}
 // The docs test for this repo: also refuses the repo's neonflower.review_prompt_paths and files that a prompt file imports (@path).
 function docsCheck(c, sha) {
   const top = topOf(c) || c.dir;
@@ -74,14 +86,19 @@ function docsCheck(c, sha) {
   const imported = new Set();
   // prompt files and their text come from the commit itself: not from the cwd (a subfolder lists only itself), not the
   // 1 MiB output limit of git(), not quoted non-ASCII names
-  const ls = gitBig(c, ['ls-tree', '-r', '-z', '--full-tree', '--name-only', sha]);
+  const ls = gitBig(c, ['ls-tree', '-r', '-z', '--full-tree', sha]);
   if (!ls) return () => false; // the commit cannot be listed: nothing counts as docs
-  let todo = String(ls.out).split('\0').filter((f) => PROMPT.test(f) && f.endsWith('.md'));
+  const blobId = new Map(); // path -> blob id at sha
+  for (const e of String(ls.out).split('\0')) {
+    const t = e.indexOf('\t'); const [, type, id] = e.slice(0, t).split(' ');
+    if (t > 0 && type === 'blob') blobId.set(e.slice(t + 1), id);
+  }
+  let todo = [...blobId.keys()].filter((f) => PROMPT.test(f) && f.endsWith('.md'));
   for (let depth = 0; depth < 5 && todo.length; depth++) {
-    const next = [];
+    const next = []; const texts = blobs(c, [...new Set(todo.map((f) => blobId.get(f)).filter(Boolean))]);
+    if (!texts) return () => false;
     for (const f of todo) {
-      const blob = gitBig(c, ['cat-file', 'blob', `${sha}:${f}`]); if (!blob) continue;
-      const text = String(blob.out);
+      const text = texts.get(blobId.get(f)); if (text == null) continue; // not a file at sha
       for (const m of text.matchAll(/(?:^|\s)@([^\s`'"()]+)/g)) {
         if (m[1].startsWith('~')) continue;
         const r = path.relative(top, path.resolve(top, path.isAbsolute(m[1]) ? m[1] : path.join(path.dirname(f), m[1])));
