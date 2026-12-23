@@ -108,7 +108,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          pipx run zizmor==1.31.1 --min-severity medium --format json .github/workflows > zizmor.json || true
+          (cd "$RUNNER_TEMP" && pipx install zizmor==1.31.1) # outside the checkout: only the pinned version runs
+          zizmor --min-severity medium --format json .github/workflows > zizmor.json || true
           # Findings do not fail this step, but a zizmor that did not run must not look like zero findings.
           jq -es 'length == 1 and (.[0] | type == "array")' zizmor.json > /dev/null
           echo "### zizmor: $(jq length zizmor.json) finding(s)" >> "$GITHUB_STEP_SUMMARY"
