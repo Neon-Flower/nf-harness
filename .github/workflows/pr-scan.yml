@@ -107,8 +107,8 @@ jobs:
           # Test code: assert, fixture secrets and non-crypto random are normal there.
           ignores='["S101","S105","S106","S311"]'
           (cd "$RUNNER_TEMP" && pipx install ruff==0.17.2) # outside the checkout: only the pinned version runs
-          xargs -a "$RUNNER_TEMP/py.txt" ruff check --select S --output-format github --no-cache \
-            --config "lint.per-file-ignores = {\"**/tests/**\" = $ignores, \"**/test_*.py\" = $ignores, \"**/*_test.py\" = $ignores, \"**/conftest.py\" = $ignores}"
+          xargs -d '\n' -a "$RUNNER_TEMP/py.txt" ruff check --select S --output-format github --no-cache \
+            --config "lint.per-file-ignores = {\"**/tests/**\" = $ignores, \"**/test_*.py\" = $ignores, \"**/*_test.py\" = $ignores, \"**/conftest.py\" = $ignores}" --
 
   dependencies:
     name: dependencies (osv-scanner, new vulns only)
