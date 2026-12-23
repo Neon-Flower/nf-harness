@@ -21,7 +21,7 @@ jobs:
       actions: read
       contents: read
       security-events: write # required by the called workflow; SARIF upload is off
-    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b1d267aea5211fa648d9d442fa64b90dbdcbdd36 # v2.7.0
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
     with:
       upload-sarif: false
       fail-on-vuln: false
@@ -103,8 +103,8 @@ jobs:
           # keep metadata only, never any part of the secret or its line
           jq '[.[] | {RuleID, Description, File, StartLine, Fingerprint}]' gitleaks.json > g.json && mv g.json gitleaks.json
           echo "### gitleaks: $(jq length gitleaks.json) finding(s) in tree" >> "$GITHUB_STEP_SUMMARY"
-      - name: zizmor (report only)
-        if: hashFiles('.github/workflows/*') != ''
+      - name: zizmor (findings do not fail it)
+        if: hashFiles('.github/workflows/*.yml', '.github/workflows/*.yaml') != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
