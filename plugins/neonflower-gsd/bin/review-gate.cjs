@@ -18,7 +18,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const envFor = (gd) => (gd ? { ...process.env, GIT_DIR: gd } : process.env);
 const run = (cmd, args, cwd, gd) => {
@@ -233,15 +233,21 @@ const PLAIN = (why) => `Review gate: ${why}. Say the push plainly in its own com
 const PUSHY = /\bgit\b[\s\S]*\bpush\b|\bgh\b[\s\S]*\bpr\s+(create|ready)\b/;
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 const DATA = new Set(['cat', 'tee', 'git', 'gh', 'head', 'tail', 'sed', 'awk', 'grep', 'wc', 'jq', 'read', 'mapfile', 'sort', 'uniq', 'diff', 'base64', 'printf', 'echo']);
+// Something that runs the text it is given: `… | bash`, or bash, source, . and eval in front of $( ), <( ) or a backtick.
+const RUNNER = String.raw`(?:\S*\/)?(?:bash|sh|zsh|dash|ksh)`;
+const PIPED = new RegExp(String.raw`\|&?\s*(?:(?:sudo|env|nohup|command|exec|\w+=\S*)\s+)*${RUNNER}(?![\w./-])`, 'g');
+const RUNS_NEXT = new RegExp(String.raw`(?:^|[\s;&|({])(?:${RUNNER}|eval|source|\.)\s+(?:-\S+\s+)*["']?$`);
 // Heredocs: a body fed to a shell is commands (kept); a body fed to cat, tee, git commit -F and similar is data (cut);
 // a body fed to anything else (python, node, ssh, xargs) is a wrapper when it mentions a push.
 function heredocs(s) {
-  const out = []; const ends = []; let wrapper = false;
+  const noJoin = () => { out[out.length - 1] = out[out.length - 1].replace(/\\+$/, ''); }; // the line after a body never joins the line before it
+  const out = []; const ends = []; const loose = []; let wrapper = false; // loose: cut lines whose $( ) and backticks the shell still runs
   for (const line of s.split('\n')) {
     if (ends.length) {
       const e = ends[0];
-      if (line.replace(/^\t+/, '').trim() === e.word) { ends.shift(); continue; }
+      if (line.replace(/^\t+/, '').trim() === e.word) { ends.shift(); noJoin(); continue; }
       if (e.mode === 'keep') out.push(line); else if (e.mode === 'runner' && PUSHY.test(line)) wrapper = true;
+      if (e.mode !== 'keep' && !e.quoted) loose.push(line);
       continue;
     }
     out.push(line);
@@ -249,10 +255,36 @@ function heredocs(s) {
     const vis = line.replace(/\$\(\([^]*?\)\)/g, '').replace(/(?<!<<-?\s*)("(?:[^"\\]|\\.)*"|'[^']*')/g, '""');
     for (const m of vis.matchAll(/<<(?!<)-?\s*(['"]?)([\w.-]+)\1/g)) {
       const t = tokens(vis.slice(0, m.index).split(/&&|\|\||[;&|(]/).pop()); const w = word(t, cmdStart(t, {}));
-      ends.push({ word: m[2], mode: SHELLS.has(w) ? 'keep' : DATA.has(w) ? 'cut' : 'runner' });
+      const run = vis.slice(m.index).split(/&&|\|\||;/)[0].search(PIPED) >= 0 || RUNS_NEXT.test(vis.slice(0, m.index).replace(/(?:[$<]\(|`)[^()`]*$/, ''));
+      ends.push({ word: m[2], quoted: !!m[1], mode: SHELLS.has(w) || run ? 'keep' : DATA.has(w) ? 'cut' : 'runner' });
+      out[out.length - 1] = out[out.length - 1].split(m[0]).join(' '); // read once: a nested check would cut what follows as a second body
     }
   }
-  return { text: out.join('\n'), wrapper };
+  // `git \` + line break + `push` is one line. Not after a #: a comment does not continue, joining would hide the next line.
+  const text = out.join('\n').replace(/\\([^])/g, (m, c, at, all) => (c === '\n' && !all.slice(all.lastIndexOf('\n', at) + 1, at).includes('#') ? '' : m));
+  return { text, loose: loose.join('\n'), wrapper };
+}
+// The outermost $( ), <( ), >( ) and backtick pairs that the shell runs, also inside double quotes: { text, at }. Single quotes,
+// comments and escaped marks are text. body: a heredoc body, where quotes and # mean nothing. No recursion: any depth is safe.
+function substitutions(s, body = false) {
+  const found = []; const stack = []; let cur = { dq: false, open: 0 }; let from = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]; const top = body && !stack.length; const bare = !cur.dq && !top;
+    if (c === '\\') i++;
+    else if (c === "'" && bare) { const e = s.indexOf("'", i + 1); if (e > 0) i = e; }
+    else if (c === '"' && !top) cur.dq = !cur.dq;
+    else if (c === '#' && bare && (i === 0 || /[\s;(]/.test(s[i - 1]))) { const e = s.indexOf('\n', i); i = e < 0 ? s.length : e - 1; }
+    else if (c === '`') {
+      const b = i + 1; for (i = b; i < s.length && s[i] !== '`'; i++) if (s[i] === '\\') i++;
+      if (!stack.length) found.push({ text: s.slice(b, i).replace(/\\([`$\\])/g, '$1'), at: b - 1 });
+    } else if (s[i + 1] === '(' && (c === '$' || (bare && (c === '<' || c === '>')))) {
+      if (!stack.length) from = i;
+      stack.push(cur); cur = { dq: false, open: 0 }; i++;
+    } else if (c === '(' && bare) cur.open++;
+    else if (c === ')' && bare && stack.length && cur.open-- === 0) { cur = stack.pop(); if (!stack.length) found.push({ text: s.slice(from + 2, i), at: from }); }
+  }
+  if (stack.length) found.push({ text: s.slice(from + 2), at: from });
+  return found;
 }
 // Quoted prose (commit messages, PR bodies) becomes ""; short quoted words stay.
 const unquote = (s) => s.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, (q) => (/\s/.test(q) ? '""' : q.slice(1, -1)));
@@ -364,6 +396,20 @@ function analyze(text, cwd, depth = 0) {
   if (depth > 3) { res.wrapper = PUSHY.test(text); return res; }
   const h = heredocs(text);
   res.wrapper = h.wrapper;
+  // A push inside a substitution is refused, whatever quotes stand around it (2026-12-24: echo "$(git push …)" passed as prose).
+  for (const x of [...substitutions(h.text), ...substitutions(h.loose, true).map((y) => ({ text: y.text }))]) {
+    if (!PUSHY.test(x.text)) continue;
+    const r = analyze(x.text, cwd, depth + 1);
+    if (r.items.length || r.direct || r.wrapper || (x.at !== undefined && RUNS_NEXT.test(h.text.slice(Math.max(0, x.at - 200), x.at)))) { res.wrapper = true; res.varDir = res.varDir || r.varDir; res.dirs.push(...r.dirs); }
+  }
+  // text piped into a shell is commands: echo "git push …" | bash
+  const mask = h.text.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, (q) => 'x'.repeat(q.length));
+  let b = 0;
+  for (const m of mask.matchAll(/&&|\|\||[;\n]|$/g)) {
+    const p = mask.slice(b, m.index).search(PIPED);
+    if (p >= 0 && PUSHY.test(h.text.slice(b, b + p))) res.wrapper = true;
+    b = m.index + m[0].length;
+  }
   const inner = []; const used = new Set();
   const scan = new RegExp(`${INNER.source}|"(?:[^"\\\\]|\\\\.)*"|'[^']*'`, 'g'); // a quoted string is consumed whole, so a -c inside prose stays prose
   const pre = h.text.replace(scan, (m, p, q) => (p === undefined ? m : (inner.push(unq(q)), `${p}__INNER${inner.length - 1}__`)));
@@ -522,14 +568,28 @@ function cli(argv) {
   return 0;
 }
 
+// The hook limit is 30 s and a hook that runs into it lets the call through: the check runs in a child and is refused before that.
+// NF_GATE_LIMIT_MS (self-test) can only shorten it.
+const HOOK_MS = Math.min(25000, Math.max(1, parseInt(process.env.NF_GATE_LIMIT_MS, 10) || 25000));
+const deny = (why) => fs.writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } }));
+
 if (require.main === module) {
-  if (process.argv.length > 2) process.exit(cli(process.argv.slice(2)));
+  const child = process.argv[2] === 'hook-check';
+  if (process.argv.length > 2 && !child) process.exit(cli(process.argv.slice(2)));
   let buf = '';
   process.stdin.on('data', (d) => { buf += d; });
   process.stdin.on('end', () => {
+    if (!child) {
+      let cmd = ''; try { cmd = String(JSON.parse(buf).tool_input.command); } catch { /* garbage stdin: let the call pass */ }
+      if (!/\b(git|gh)\b/.test(cmd)) return; // most commands: no second process
+      const r = spawnSync(process.execPath, [__filename, 'hook-check'], { input: buf, timeout: HOOK_MS, killSignal: 'SIGKILL', maxBuffer: 1 << 24, stdio: ['pipe', 'pipe', 'ignore'] });
+      if (r.error || r.status !== 0) deny(PLAIN('the check of this command did not finish'));
+      else if (r.stdout && r.stdout.length) fs.writeSync(1, r.stdout);
+      return;
+    }
     let why = null;
     try { why = verdict(JSON.parse(buf || '{}')); } catch { /* garbage stdin or a crash: let the call pass */ }
-    if (why) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } }));
+    if (why) deny(why);
   });
 }
 module.exports = { verdict, analyze };
