@@ -18,7 +18,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const envFor = (gd) => (gd ? { ...process.env, GIT_DIR: gd } : process.env);
 const run = (cmd, args, cwd, gd) => {
@@ -256,9 +256,12 @@ function heredocs(s) {
       const t = tokens(vis.slice(0, m.index).split(/&&|\|\||[;&|(]/).pop()); const w = word(t, cmdStart(t, {}));
       const run = vis.slice(m.index).split(/&&|\|\||;/)[0].search(PIPED) >= 0 || RUNS_NEXT.test(vis.slice(0, m.index).replace(/(?:[$<]\(|`)[^()`]*$/, ''));
       ends.push({ word: m[2], quoted: !!m[1], mode: SHELLS.has(w) || run ? 'keep' : DATA.has(w) ? 'cut' : 'runner' });
+      out[out.length - 1] = out[out.length - 1].split(m[0]).join(' '); // read once: a nested check would cut what follows as a second body
     }
   }
-  return { text: out.join('\n'), loose: loose.join('\n'), wrapper };
+  // `git \` + line break + `push` is one line. Not after a #: a comment does not continue, joining would hide the next line.
+  const text = out.join('\n').replace(/\\([^])/g, (m, c, at, all) => (c === '\n' && !all.slice(all.lastIndexOf('\n', at) + 1, at).includes('#') ? '' : m));
+  return { text, loose: loose.join('\n'), wrapper };
 }
 // The outermost $( ), <( ), >( ) and backtick pairs that the shell runs, also inside double quotes: { text, at }. Single quotes,
 // comments and escaped marks are text. body: a heredoc body, where quotes and # mean nothing. No recursion: any depth is safe.
@@ -564,14 +567,28 @@ function cli(argv) {
   return 0;
 }
 
+// The hook limit is 30 s and a hook that runs into it lets the call through: the check runs in a child and is refused before that.
+// NF_GATE_LIMIT_MS (self-test) can only shorten it.
+const HOOK_MS = Math.min(25000, Number(process.env.NF_GATE_LIMIT_MS) || 25000);
+const deny = (why) => fs.writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } }));
+
 if (require.main === module) {
-  if (process.argv.length > 2) process.exit(cli(process.argv.slice(2)));
+  const child = process.argv[2] === 'hook-check';
+  if (process.argv.length > 2 && !child) process.exit(cli(process.argv.slice(2)));
   let buf = '';
   process.stdin.on('data', (d) => { buf += d; });
   process.stdin.on('end', () => {
+    if (!child) {
+      let cmd = ''; try { cmd = String(JSON.parse(buf).tool_input.command); } catch { /* garbage stdin: let the call pass */ }
+      if (!/\b(git|gh)\b/.test(cmd)) return; // most commands: no second process
+      const r = spawnSync(process.execPath, [__filename, 'hook-check'], { input: buf, timeout: HOOK_MS, killSignal: 'SIGKILL', maxBuffer: 1 << 24, stdio: ['pipe', 'pipe', 'ignore'] });
+      if (r.error && r.error.code === 'ETIMEDOUT') deny(PLAIN('this command takes too long to check'));
+      else if (r.stdout && r.stdout.length) fs.writeSync(1, r.stdout);
+      return;
+    }
     let why = null;
     try { why = verdict(JSON.parse(buf || '{}')); } catch { /* garbage stdin or a crash: let the call pass */ }
-    if (why) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } }));
+    if (why) deny(why);
   });
 }
 module.exports = { verdict, analyze };
