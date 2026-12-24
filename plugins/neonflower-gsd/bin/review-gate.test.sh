@@ -106,7 +106,9 @@ denied 'gh pr create --title x --body "Refuses git push (and gh pr create) witho
 denied "git commit -m 'a; git push origin fix-1'" && fail "single-quoted prose with ; git push passes"
 # prose that quotes a bash -c or eval push is still prose (third review 1)
 denied "git commit -m \"fix(gate): deny bash -c 'git push origin x' wrappers\"" && fail "a commit message quoting a bash -c push passes"
-denied "gh pr create --title x --body \"Refuses \`bash -c 'git push'\` and \`eval 'git push'\` wrappers\"" && fail "a PR body quoting bash -c and eval pushes passes"
+denied "gh pr create --title x --body 'Refuses \`bash -c \"git push\"\` and \`eval \"git push\"\` wrappers'" && fail "a single-quoted PR body quoting bash -c and eval pushes passes"
+denied "gh pr create --title x --body \"Refuses \\\`git push\\\` wrappers\"" && fail "a PR body with escaped backticks passes"
+denied "gh pr create --title x --body \"Refuses \`bash -c 'git push'\` wrappers\"" || fail "unescaped backticks in double quotes run the push: must be refused"
 # a folder in a variable is not followed: refused when the command pushes (third review 4)
 denied "R2=$R; cd \$R2 && git push origin fix-1" "$N0" || fail "cd \$VAR && push must be refused"
 denied "bash -c 'cd \$0 && git push origin fix-1' $R" "$N0" || fail "bash -c 'cd \$0 && push' must be refused"
@@ -380,6 +382,46 @@ git -C "$R" switch -q -c docs-cfg main; add .planning/workstreams/w/state.json; 
 add .planning/workstreams/w/CONFIG.json; rec docs-only && fail "a config.json in any case is not docs-only"
 denied "not json at all" && fail "garbage passes"
 echo 'garbage{' | node "$G" | grep -q deny && fail "garbage stdin passes"
+# 11. a push inside a substitution, or text that a shell runs, is no prose (2026-12-24: echo "$(git push …)" passed)
+git -C "$R" switch -q fix-1
+P='git push origin fix-1'; NL=$'\n'
+denied "$P" || fail "fix-1 must be unreviewed here"
+no() { denied "$2" || fail "$1 must be refused"; }
+no 'a push in $( ) in double quotes' "echo \"\$($P)\""
+no 'a push in backticks in double quotes' "echo \"\`$P\`\""
+no 'gh pr create in $( ) in double quotes' 'echo "$(gh pr create --draft)"'
+no 'gh pr ready in $( ) in double quotes' 'echo "$(gh pr ready)"'
+no 'a nested substitution' "echo \"a \$(echo \"b \$($P)\")\""
+no 'a subshell in a substitution' "echo \"\$( ($P) )\""
+no 'a commit message that runs a push' "git commit -m \"x \$($P)\""
+no 'a process substitution' "cat <($P)"
+no 'a process substitution in a substitution' "echo \"\$(cat <($P))\""
+no 'bash -c in a substitution' "echo \"\$(bash -c '$P')\""
+no 'eval in a substitution' "echo \"\$(eval '$P')\""
+no 'a substitution in bash -c' "bash -c 'echo \"\$($P)\"'"
+no 'a substitution in eval' "eval 'echo \"\$($P)\"'"
+no 'a heredoc piped into bash' "cat <<'EOF' | bash${NL}$P${NL}EOF"
+no 'a bash heredoc in a substitution' "echo \"\$(bash <<'EOF'${NL}$P${NL}EOF${NL})\""
+no 'bash -c of a heredoc' "bash -c \"\$(cat <<'EOF'${NL}$P${NL}EOF${NL})\""
+no '$( ) in an unquoted heredoc body' "cat <<EOF${NL}\$($P)${NL}EOF"
+no 'backticks in an unquoted heredoc body' "cat > /dev/null <<EOF${NL}\`$P\`${NL}EOF"
+no 'text piped into a shell' "echo \"$P\" | bash"
+no 'text piped into sudo sh' "printf '$P' | sudo /bin/sh -s"
+no 'source of a process substitution' "source <(echo \"$P\")"
+no 'bash of a process substitution' "bash <(echo '$P')"
+no 'eval of a substitution' "eval \"\$(echo '$P')\""
+no 'a substitution after a comment with an apostrophe' "# don't${NL}echo \"\$($P)\""
+no 'very deep nesting' "$(node -e 'process.stdout.write("echo \"" + "$(".repeat(20000) + process.argv[1])' "$P")"
+ok() { denied "$2" && fail "$1 passes"; return 0; }
+ok 'single-quoted text' "echo 'run \$($P) or \`$P\`'"
+ok 'escaped marks' "git commit -m \"use \\\`$P\\\` or \\\$($P)\""
+ok 'a commit message from a quoted heredoc' "git commit -m \"\$(cat <<'EOF'${NL}don't \`$P\` or \$($P)${NL}EOF${NL})\""
+ok 'a quoted heredoc written to a file' "cat > /dev/null <<'EOF'${NL}\$($P)${NL}EOF"
+ok 'a harmless substitution' 'echo "$(git log --oneline | grep push)"'
+ok 'a search for the words' "echo \"\$(grep -c '$P' log)\""
+ok 'a pipe into a script name' "echo x | sh.py; echo '$P'"
+git -C "$R" switch -q docs-1
+
 N="$T/plain"; git init -q -b main "$N" && git -C "$N" commit -q --allow-empty -m init
 denied "git push origin main" "$N" && fail "a repo without .planning is not gated"
 echo '{"neonflower":{"review_gate":false}}' > "$R/.planning/config.json"
