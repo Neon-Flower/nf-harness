@@ -240,11 +240,12 @@ const RUNS_NEXT = new RegExp(String.raw`(?:^|[\s;&|({])(?:${RUNNER}|eval|source|
 // Heredocs: a body fed to a shell is commands (kept); a body fed to cat, tee, git commit -F and similar is data (cut);
 // a body fed to anything else (python, node, ssh, xargs) is a wrapper when it mentions a push.
 function heredocs(s) {
+  const noJoin = () => { out[out.length - 1] = out[out.length - 1].replace(/\\+$/, ''); }; // the line after a body never joins the line before it
   const out = []; const ends = []; const loose = []; let wrapper = false; // loose: cut lines whose $( ) and backticks the shell still runs
   for (const line of s.split('\n')) {
     if (ends.length) {
       const e = ends[0];
-      if (line.replace(/^\t+/, '').trim() === e.word) { ends.shift(); continue; }
+      if (line.replace(/^\t+/, '').trim() === e.word) { ends.shift(); noJoin(); continue; }
       if (e.mode === 'keep') out.push(line); else if (e.mode === 'runner' && PUSHY.test(line)) wrapper = true;
       if (e.mode !== 'keep' && !e.quoted) loose.push(line);
       continue;
@@ -569,7 +570,7 @@ function cli(argv) {
 
 // The hook limit is 30 s and a hook that runs into it lets the call through: the check runs in a child and is refused before that.
 // NF_GATE_LIMIT_MS (self-test) can only shorten it.
-const HOOK_MS = Math.min(25000, Number(process.env.NF_GATE_LIMIT_MS) || 25000);
+const HOOK_MS = Math.min(25000, Math.max(1, parseInt(process.env.NF_GATE_LIMIT_MS, 10) || 25000));
 const deny = (why) => fs.writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } }));
 
 if (require.main === module) {
@@ -582,7 +583,7 @@ if (require.main === module) {
       let cmd = ''; try { cmd = String(JSON.parse(buf).tool_input.command); } catch { /* garbage stdin: let the call pass */ }
       if (!/\b(git|gh)\b/.test(cmd)) return; // most commands: no second process
       const r = spawnSync(process.execPath, [__filename, 'hook-check'], { input: buf, timeout: HOOK_MS, killSignal: 'SIGKILL', maxBuffer: 1 << 24, stdio: ['pipe', 'pipe', 'ignore'] });
-      if (r.error && r.error.code === 'ETIMEDOUT') deny(PLAIN('this command takes too long to check'));
+      if (r.error || r.status !== 0) deny(PLAIN('the check of this command did not finish'));
       else if (r.stdout && r.stdout.length) fs.writeSync(1, r.stdout);
       return;
     }
