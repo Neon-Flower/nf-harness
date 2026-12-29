@@ -19,7 +19,7 @@ ALLOW=$'[extend]\nuseDefault = true\n[allowlist]\npaths = [\'\'\'^src/\'\'\']'
 case_() { MAIN="$T/$1/main"; PR="$T/$1/pr"; mkdir -p "$MAIN" "$PR/src"; echo "token = \"$TOKEN\"" > "$PR/src/a.txt"; }
 want() { # <case> <found|clean|error> <changed files…>
   local name="$1" exp="$2" out rc got; shift 2
-  out="$(cd "$PR" && PATH="$T/bin:$PATH" MAIN="$MAIN" REPO=o/r DEFAULT_BRANCH=trunk FILES="$(jq -nc '$ARGS.positional' --args "$@")" bash "$T/step.sh" 2>&1)"; rc=$?
+  out="$(cd "$PR" && PATH="$T/bin:$PATH" MAIN="$MAIN" REPO=o/r DEFAULT_BRANCH=trunk FILES="$(jq -nc '$ARGS.positional' --args -- "$@")" bash "$T/step.sh" 2>&1)"; rc=$?
   if [ $rc = 0 ]; then got=clean; elif grep -q 'leaks found' <<< "$out"; then got=found; else got=error; fi
   if [ $got = "$exp" ]; then echo "ok   $name: $got"; else echo "FAIL $name: $got, expected $exp"; tail -3 <<< "$out"; bad=1; fi
 }
@@ -28,6 +28,9 @@ case_ own-config;  echo "$ALLOW" > "$PR/.gitleaks.toml"; want 'the PR adds a .gi
 want 'the same when the list does not name the .gitleaks.toml' found src/a.txt
 case_ own-edit;    printf '[extend]\nuseDefault = true\n' > "$MAIN/.gitleaks.toml"; echo "$ALLOW" > "$PR/.gitleaks.toml"; want 'the PR edits the .gitleaks.toml' found src/a.txt .gitleaks.toml
 case_ own-ignore;  echo 'src/a.txt:github-pat:1' > "$PR/.gitleaksignore"; want 'the PR adds a .gitleaksignore' found src/a.txt .gitleaksignore
+case_ two-files;   echo hi > "$PR/src/a.txt"; echo x > "$PR/.gitleaksignore"; echo "token = \"$TOKEN\"" > "$PR/.gitleaksignore.changed"
+want 'a secret in a file next to the .gitleaksignore' found .gitleaksignore .gitleaksignore.changed
+case_ dash-name;   echo "token = \"$TOKEN\"" > "$PR/--help"; want 'a secret in a file named like an option' found --help
 case_ main-config; echo "$ALLOW" > "$MAIN/.gitleaks.toml"; want 'the default branch allows the path' clean src/a.txt
 case_ main-ignore; echo 'src/a.txt:github-pat:1' > "$MAIN/.gitleaksignore"; want 'the default branch ignores the finding' clean src/a.txt
 case_ clean;       echo hi > "$PR/src/a.txt"; want 'no secret' clean src/a.txt

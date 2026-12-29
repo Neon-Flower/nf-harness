@@ -73,8 +73,8 @@ jobs:
 
       # Copy the changed files (same relative paths, so .gitleaks.toml path
       # allowlists still match) and scan only that copy. The gitleaks settings come
-      # from the default branch, never from the PR: a PR cannot allow its own secret.
-      # A new allowlist entry works after its own PR is merged.
+      # from the default branch, never from the PR. A new allowlist entry works after
+      # its own PR is merged. Use [extend] useDefault there; extend.path is not supported.
       - name: secrets (gitleaks, changed files)
         if: steps.list.outputs.files != '[]'
         env:
@@ -94,10 +94,10 @@ jobs:
           scan="$(mktemp -d)"
           # NUL between the names: a line break in a name must not hide the file from the scan
           jq -j '.[] | . + "\u0000"' <<< "$FILES" | while IFS= read -r -d '' f; do
-            if [ -f "$f" ]; then install -D -m 0644 "$f" "$scan/$f"; fi
+            if [ -f "$f" ]; then install -D -m 0644 -- "$f" "$scan/$f"; fi
           done
           # gitleaks also reads a .gitleaksignore in the folder it scans: that one is the PR's
-          if [ -f "$scan/.gitleaksignore" ]; then mv "$scan/.gitleaksignore" "$scan/.gitleaksignore.changed"; fi
+          if [ -f "$scan/.gitleaksignore" ]; then mv "$scan/.gitleaksignore" "$(mktemp -d -p "$scan")/ignore"; fi # a new folder: it replaces no file of the PR
           cd "$scan" && gitleaks dir . --redact --no-banner --config "$settings/.gitleaks.toml" --gitleaks-ignore-path "$settings"
 
       # The next scanners run even when an earlier one fails, so one run shows every finding.
