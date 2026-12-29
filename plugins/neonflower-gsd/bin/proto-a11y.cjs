@@ -3,7 +3,7 @@
 // WCAG 2.2 AA audit of a Design-canvas prototype kept as files (<dir>/project/*.dc.html, tokens from project/ds/*/tokens.css).
 // Static: contrast of literal/token colors, names of controls, labels, alt text, target size, lang/title.
 // shortcut: colors from {{holes}} or runtime state are not resolved (counted as "unchecked"); a browser axe run on the built UI covers them.
-// Usage: proto-a11y.cjs <prototype dir> [--json]   exit 1 when any error
+// Usage: proto-a11y.cjs <prototype dir> [--json]   exit 1 when any error, 2 when there is no screen to check
 const fs = require('fs'), path = require('path');
 
 const NAMED = { white: '#ffffff', black: '#000000', transparent: null };
@@ -106,6 +106,8 @@ function selfTest() {
   fs.rmSync(d, { recursive: true, force: true });
   if (JSON.stringify(k) !== JSON.stringify(want)) { console.error('SELF-TEST FAIL\n got  ' + k.join(' ') + '\n want ' + want.join(' ') + '\n' + JSON.stringify(r.findings, null, 1)); process.exit(1); }
   if (r.unchecked !== 1) { console.error('SELF-TEST FAIL: expected 1 unchecked text (the {{accent}} hole), got ' + r.unchecked); process.exit(1); }
+  const none = require('child_process').spawnSync(process.execPath, [__filename, path.join(d, 'gone')], { encoding: 'utf8' });
+  if (none.status !== 2 || !/no screens/.test(none.stderr)) { console.error('SELF-TEST FAIL: a folder without screens must be exit 2, got ' + none.status); process.exit(1); }
   console.log('proto-a11y self-test ok');
 }
 
@@ -114,6 +116,7 @@ if (require.main === module) {
   if (a.includes('--self-test')) return selfTest();
   const dir = a.find(x => !x.startsWith('--')); if (!dir) { console.error('usage: proto-a11y.cjs <prototype dir> [--json]'); process.exit(2); }
   const r = audit(path.resolve(dir));
+  if (!r.files) { console.error(`proto-a11y: no screens (project/*.dc.html) in ${path.resolve(dir)}, nothing was checked`); process.exit(2); }
   if (a.includes('--json')) console.log(JSON.stringify(r, null, 1));
   else {
     const e = r.findings.filter(f => f.level === 'error'), w = r.findings.filter(f => f.level === 'warning');

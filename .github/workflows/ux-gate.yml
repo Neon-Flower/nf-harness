@@ -61,7 +61,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-        run: gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' > "$RUNNER_TEMP/files.txt"
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' > "$RUNNER_TEMP/files.txt"
+          # GitHub lists at most 3000 files of a PR: a cut list must not pass as "no UI change".
+          got=$(wc -l < "$RUNNER_TEMP/files.txt"); want=$(gh api "repos/$REPO/pulls/$PR" --jq .changed_files)
+          if [ "$got" -lt "$want" ]; then echo "::error::ux-gate: GitHub listed $got of $want changed files. Split the PR."; exit 1; fi
       - name: UX gate
         env:
           UI_PATHS: ${{ inputs.ui_paths }}

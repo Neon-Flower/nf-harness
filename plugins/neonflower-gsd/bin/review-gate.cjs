@@ -21,10 +21,15 @@ const os = require('os');
 const { execFileSync, spawnSync } = require('child_process');
 
 const envFor = (gd) => (gd ? { ...process.env, GIT_DIR: gd } : process.env);
+// null = the command said no (an exit code) or there is no such folder. A timeout or a cut output throws: it is not an answer,
+// and callers read null as "not a gated repo", "no alias" or "clean".
 const run = (cmd, args, cwd, gd) => {
   try {
-    return execFileSync(cmd, args, { cwd, env: envFor(gd), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 }).trim();
-  } catch { return null; }
+    return execFileSync(cmd, args, { cwd, env: envFor(gd), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000, maxBuffer: 256 << 20 }).trim();
+  } catch (e) {
+    if (typeof e.status === 'number' || e.code === 'ENOENT') return null;
+    throw new Error(`${cmd} ${args[0]} did not finish (${e.code || e.signal})`);
+  }
 };
 // c = { dir, gd }: the folder, and the git dir when the command names one (--git-dir, GIT_DIR)
 const git = (c, ...a) => run('git', a, c.dir, c.gd);
@@ -93,7 +98,7 @@ function docsCheck(c, sha) {
 function docsTest(c, sha) {
   const until = Date.now() + CHECK_MS;
   const top = topOf(c) || c.dir;
-  let j = {}; try { j = JSON.parse(fs.readFileSync(path.join(top, '.planning', 'config.json'), 'utf8')); } catch { /* none */ }
+  let j = {}; try { j = JSON.parse(fs.readFileSync(path.join(top, '.planning', 'config.json'), 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; } // unreadable: its review_prompt_paths are unknown
   let extra = (j.neonflower || {}).review_prompt_paths || j['neonflower.review_prompt_paths'] || [];
   if (typeof extra === 'string') extra = extra.split(',');
   extra = extra.map((x) => String(x).trim().replace(/^\.\//, '')).filter(Boolean);
@@ -519,7 +524,9 @@ function cli(argv) {
   }
   if (!['record', 'docs-only', 'round'].includes(argv[0])) { console.error('usage: review-gate.cjs round|record|docs-only|check (see the header)'); return 2; }
   // a round logs the review of HEAD; its fixes may already sit uncommitted in the tree (code-review --fix)
-  if (argv[0] !== 'round' && git(c, 'status', '--porcelain', '--untracked-files=no')) { console.error('review gate: uncommitted changes. Commit the review fixes first; a record covers one commit.'); return 1; }
+  const dirty = argv[0] === 'round' ? '' : git(c, 'status', '--porcelain', '--untracked-files=no');
+  if (dirty === null) { console.error('review gate: git status failed, so uncommitted changes cannot be ruled out.'); return 1; }
+  if (dirty) { console.error('review gate: uncommitted changes. Commit the review fixes first; a record covers one commit.'); return 1; }
   const def = base(c); const b = base(c, opt('--base'));
   // --base may only widen the review: it must be at or before the merge base with the default base
   const defMb = def && git(c, 'merge-base', def, sha);
@@ -575,7 +582,9 @@ const deny = (why) => fs.writeSync(1, JSON.stringify({ hookSpecificOutput: { hoo
 
 if (require.main === module) {
   const child = process.argv[2] === 'hook-check';
-  if (process.argv.length > 2 && !child) process.exit(cli(process.argv.slice(2)));
+  if (process.argv.length > 2 && !child) {
+    try { process.exit(cli(process.argv.slice(2))); } catch (e) { console.error(`review gate: ${e.message}`); process.exit(2); }
+  }
   let buf = '';
   process.stdin.on('data', (d) => { buf += d; });
   process.stdin.on('end', () => {
@@ -587,8 +596,7 @@ if (require.main === module) {
       else if (r.stdout && r.stdout.length) fs.writeSync(1, r.stdout);
       return;
     }
-    let why = null;
-    try { why = verdict(JSON.parse(buf || '{}')); } catch { /* garbage stdin or a crash: let the call pass */ }
+    const why = verdict(JSON.parse(buf || '{}')); // a crash ends this child with an error, and the parent refuses the command
     if (why) deny(why);
   });
 }

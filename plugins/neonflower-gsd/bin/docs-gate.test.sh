@@ -28,4 +28,5 @@ git -C "$R" add -A && git -C "$R" commit -q -m "chore: config"
 gate && fail "custom docs_paths: docs/ no longer counts"
 add apps/docs/whats-new-unreleased.md
 gate || fail "custom docs_paths: whats-new file counts"
+(cd "$R" && bash "$G" "$D" no-such-base app >/dev/null 2>&1); [ $? = 2 ] || fail "a diff git cannot read must be exit 2, not a pass"
 echo "docs-gate self-test ok"

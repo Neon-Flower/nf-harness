@@ -35,9 +35,12 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          gh api "repos/$REPO/pulls/$PR/files" --paginate \
-            --jq '.[] | select(.status != "removed") | .filename' > "$RUNNER_TEMP/changed.txt"
+          gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | {status, filename}' > "$RUNNER_TEMP/all.json"
+          # GitHub lists at most 3000 files of a PR: files missing from the list would never be scanned.
+          got=$(jq -s length "$RUNNER_TEMP/all.json"); want=$(gh api "repos/$REPO/pulls/$PR" --jq .changed_files)
+          if [ "$got" -lt "$want" ]; then echo "::error::pr-scan: GitHub listed $got of $want changed files. Split the PR."; exit 1; fi
           changed="$RUNNER_TEMP/changed.txt"
+          jq -r 'select(.status != "removed") | .filename' "$RUNNER_TEMP/all.json" > "$changed"
           # Manifests and lockfiles osv-scanner reads. No change here = no new vulns to find.
           deps_re='(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|uv\.lock|poetry\.lock|pyproject\.toml|Pipfile\.lock|requirements[^/]*\.txt|go\.(mod|sum)|Cargo\.lock|Gemfile\.lock|composer\.lock|pom\.xml|[^/]*\.gradle(\.kts)?|gradle\.lockfile)$'
           {

@@ -440,6 +440,18 @@ ok 'a search for the words' "echo \"\$(grep -c '$P' log)\""
 ok 'a pipe into a script name' "echo x | sh.py; echo '$P'"
 git -C "$R" switch -q docs-1
 
+# a git that hangs or a crash is not an answer: refused, never passed
+S="$T/slow"; mkdir -p "$S"; printf '#!/bin/sh\nkill -9 $$\n' > "$S/git"; chmod +x "$S/git"
+[ "$(PATH="$S:$PATH" hook "$P" | grep -c 'did not finish')" = 1 ] || fail "a push must be refused when git is killed"
+(cd "$R" && PATH="$S:$PATH" node "$G" docs-only 2>&1 | grep -q 'git rev-parse did not finish') || fail "the CLI must say that git did not finish"
+printf '#!/bin/sh\n[ "$1" = status ] && exit 128\nexec %s "$@"\n' "$(command -v git)" > "$S/git"
+(cd "$R" && PATH="$S:$PATH" node "$G" docs-only 2>&1 | grep -q 'git status failed') || fail "a failed git status is not a clean tree"
+# a config.json that is not JSON hides review_prompt_paths: nothing counts as docs
+printf '{ "neonflower": ' > "$R/.planning/config.json"; git -C "$R" add -A; git -C "$R" commit -q -m 'broken config'
+git -C "$R" switch -q -c docs-2; git -C "$R" update-ref refs/remotes/origin/main HEAD; add notes.md
+rec docs-only && fail "docs-only must refuse when config.json cannot be read"
+git -C "$R" update-ref refs/remotes/origin/main main; git -C "$R" switch -q docs-1; git -C "$R" reset -q --hard HEAD~1
+
 N="$T/plain"; git init -q -b main "$N" && git -C "$N" commit -q --allow-empty -m init
 denied "git push origin main" "$N" && fail "a repo without .planning is not gated"
 echo '{"neonflower":{"review_gate":false}}' > "$R/.planning/config.json"

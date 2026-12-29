@@ -18,7 +18,8 @@ rm -f "$MARK"
 echo "nf-ship: running local checks: $CMD"
 if bash -c "$CMD" && node "$(dirname "$0")/ux-gate.cjs"; then
   git rev-parse HEAD > "$MARK"
-  [ -z "$(git status --porcelain --untracked-files=no)" ] || { rm -f "$MARK"; echo "nf-ship: checks passed but changed tracked files (formatter?). Commit them and run again." >&2; exit 3; }
+  S="$(git status --porcelain --untracked-files=no)" || { rm -f "$MARK"; echo "nf-ship: checks passed but git status failed, so the commit cannot be marked ready." >&2; exit 3; }
+  [ -z "$S" ] || { rm -f "$MARK"; echo "nf-ship: checks passed but changed tracked files (formatter?). Commit them and run again." >&2; exit 3; }
   echo "nf-ship: local checks green at $(cut -c1-9 "$MARK")"
 else
   echo "nf-ship: local checks or the UX gate FAILED" >&2; exit 1
