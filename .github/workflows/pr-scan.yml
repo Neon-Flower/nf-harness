@@ -44,7 +44,7 @@ jobs:
           # Manifests and lockfiles osv-scanner reads. No change here = no new vulns to find.
           deps_re='(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|uv\.lock|poetry\.lock|pyproject\.toml|Pipfile\.lock|requirements[^/]*\.txt|go\.(mod|sum)|Cargo\.lock|Gemfile\.lock|composer\.lock|pom\.xml|[^/]*\.gradle(\.kts)?|gradle\.lockfile)$'
           {
-            echo "files=$(jq -Rsc 'split("\n") | map(select(length > 0))' "$changed")"
+            echo "files=$(jq -sc 'map(select(.status != "removed") | .filename)' "$RUNNER_TEMP/all.json")"
             echo "python=$(grep -cE '\.py$' "$changed" || true)"
             echo "workflows=$(grep -E '^\.github/workflows/[^/]+\.ya?ml$' "$changed" | tr '\n' ' ' || true)"
             if grep -qE "$deps_re" "$changed"; then echo "deps=true"; else echo "deps=false"; fi
@@ -80,7 +80,8 @@ jobs:
         run: |
           set -euo pipefail
           scan="$(mktemp -d)"
-          jq -r '.[]' <<< "$FILES" | while IFS= read -r f; do
+          # NUL between the names: a line break in a name must not hide the file from the scan
+          jq -j '.[] | . + "\u0000"' <<< "$FILES" | while IFS= read -r -d '' f; do
             if [ -f "$f" ]; then install -D -m 0644 "$f" "$scan/$f"; fi
           done
           args=(dir . --redact --no-banner)

@@ -21,13 +21,14 @@ const os = require('os');
 const { execFileSync, spawnSync } = require('child_process');
 
 const envFor = (gd) => (gd ? { ...process.env, GIT_DIR: gd } : process.env);
-// null = the command said no (an exit code) or there is no such folder. A timeout or a cut output throws: it is not an answer,
-// and callers read null as "not a gated repo", "no alias" or "clean".
+// null = the command said no, or cannot run in that folder. A timeout, a kill or a cut output throws: it is not an answer, and
+// callers read null as "not a gated repo", "no alias" or "clean". gh and git fetch (network): null, their caller denies on it.
 const run = (cmd, args, cwd, gd) => {
   try {
     return execFileSync(cmd, args, { cwd, env: envFor(gd), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000, maxBuffer: 256 << 20 }).trim();
   } catch (e) {
-    if (typeof e.status === 'number' || e.code === 'ENOENT') return null;
+    const cut = e.code === 'ENOBUFS' || e.code === 'ETIMEDOUT' || e.signal; // first: a cut read can also carry an exit status
+    if (!cut || cmd === 'gh' || args[0] === 'fetch') return null;
     throw new Error(`${cmd} ${args[0]} did not finish (${e.code || e.signal})`);
   }
 };
@@ -42,15 +43,22 @@ const exists = (c, ref) => git(c, 'show-ref', '--verify', '--quiet', ref) !== nu
 const gdTop = (gd) => (gd && path.basename(gd) === '.git' ? path.dirname(gd) : null);
 // inside the .git folder there is no toplevel: take the work tree of the common git dir
 const topOf = (c) => (c.gd ? gdTop(c.gd) : git(c, 'rev-parse', '--show-toplevel') || gdTop(git(c, 'rev-parse', '--path-format=absolute', '--git-common-dir')));
+// The folder that holds .git, read from the disk: git itself refuses to answer in a repo of another user.
+function repoAbove(dir) {
+  if (!fs.existsSync(dir)) return null;
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    if (d === path.dirname(d)) return null;
+  }
+}
 function gated(c) {
-  const top = topOf(c);
+  const top = topOf(c) || (c.gd ? null : repoAbove(c.dir));
   if (!top) return Boolean(c.gd) || git(c, 'rev-parse', '--is-inside-git-dir') === 'true'; // an unusual git dir: fail closed
   const cfg = path.join(top, '.planning', 'config.json');
-  if (!fs.existsSync(cfg)) return false;
   try {
     const j = JSON.parse(fs.readFileSync(cfg, 'utf8'));
     return !(j.neonflower && j.neonflower.review_gate === false) && j['neonflower.review_gate'] !== false;
-  } catch { return true; }
+  } catch (e) { return e.code !== 'ENOENT' && e.code !== 'ENOTDIR'; } // only a missing file means not gated
 }
 
 function base(c, override) {
@@ -332,7 +340,11 @@ function pushTargets(c, a) {
   for (let k = 0; k < a.length; k++) { if (VALUE_OPTS.test(a[k])) k++; else if (!a[k].startsWith('-')) pos.push(a[k]); }
   const out = [];
   const all = has('--all', '--branches', '--mirror');
-  if (all) for (const r of (git(c, 'for-each-ref', '--format=%(refname)', 'refs/heads') || '').split('\n').filter(Boolean)) out.push({ c, rev: r });
+  if (all) {
+    const heads = git(c, 'for-each-ref', '--format=%(refname)', 'refs/heads');
+    if (heads === null) return [{ c, deny: PLAIN('cannot list the branches this pushes') }];
+    for (const r of heads.split('\n').filter(Boolean)) out.push({ c, rev: r });
+  }
   const refs = pos.slice(1);
   for (let k = 0; k < refs.length; k++) {
     if (refs[k] === 'tag') { k++; continue; }

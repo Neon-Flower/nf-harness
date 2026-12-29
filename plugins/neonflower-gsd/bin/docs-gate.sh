@@ -2,10 +2,11 @@
 # nf-ship docs gate for one repo. Run inside that repo's work folder.
 # Usage: docs-gate.sh <path to NN-DOCS.md> <base ref> [repo name]
 # Exit 0: pass. Exit 1: DOCS.md missing, or the diff changes source but no docs path and no row of this repo says "not needed".
-# Exit 2: git cannot read the diff.
+# Exit 2: git cannot read the diff, or .planning/config.json is not readable JSON (its docs_paths are unknown).
 set -uo pipefail
 DOCS="${1:?DOCS.md path}"; BASE="${2:?base ref}"; REPO="${3:-$(basename "$(git rev-parse --show-toplevel)")}"
 [ -f "$DOCS" ] || { echo "nf-ship docs gate: $DOCS is missing. Run the docs step first." >&2; exit 1; }
+[ ! -e .planning/config.json ] || node -e 'JSON.parse(require("fs").readFileSync(".planning/config.json", "utf8"))' 2>/dev/null || { echo "nf-ship docs gate: .planning/config.json is not readable JSON, so docs_paths is unknown." >&2; exit 2; }
 P="$(bash "$(dirname "$0")/nf-config.sh" neonflower.docs_paths "$PWD")"
 [ -z "$P" ] && P="README.md,docs/"
 # accepts a JSON list or a comma-separated string

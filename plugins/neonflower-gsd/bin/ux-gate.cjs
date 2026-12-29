@@ -29,12 +29,13 @@ function gitOut(cwd, args) {
   }
 }
 const git = (cwd, args) => gitOut(cwd, args).trim();
+const oneLine = (s) => s.replace(/[\r\n]+/g, ' '); // a line break in a file name must not start a workflow command in the CI log
 const list = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((s) => String(s).trim()).filter(Boolean);
 function globRe(g) {
   if (g.endsWith('/')) g += '**';
   const re = g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\//g, '\u0001').replace(/\*\*/g, '\0').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')
     .replace(/\u0001/g, '(?:.*/)?').replace(/\0/g, '.*');
-  return new RegExp(`^${re}$`);
+  return new RegExp(`^${re}$`, 's'); // s: a file name may hold a line break
 }
 
 // Content at the commit being checked (HEAD), so uncommitted edits cannot pass the gate; null = not in the commit, any other failure throws.
@@ -48,7 +49,7 @@ function read(root, f) {
 function config(root) {
   const t = read(root, '.planning/config.json');
   if (t === null) return {};
-  try { return JSON.parse(t)?.neonflower || {}; } catch (e) { throw new Error(`.planning/config.json at HEAD is not valid JSON (${e.message})`); }
+  try { return JSON.parse(t)?.neonflower || {}; } catch { throw new Error('.planning/config.json at HEAD is not valid JSON'); }
 }
 
 function changedFiles(root, base, filesArg) {
@@ -231,7 +232,9 @@ function run({ root, base, filesArg, today, uiPaths, uxRules }) {
   if (!ui.length && !rulesChanged) return { code: 0, out: [`ux-gate: no UI change in ${files.length} changed files.`] };
   const errs = [];
   let rules = new Set();
-  try { rules = new Set(ids(read(root, rulesPath).replace(/\r/g, '').split('\n').filter((l) => /^##\s+P-\d+/.test(l)).join('\n'))); } catch {
+  const rulesText = read(root, rulesPath);
+  if (rulesText !== null) rules = new Set(ids(rulesText.replace(/\r/g, '').split('\n').filter((l) => /^##\s+P-\d+/.test(l)).join('\n')));
+  else {
     errs.push(`the app has no UX rules file${rulesPath ? ` at ${rulesPath}` : ' (set neonflower.ux_rules)'}.`);
   }
   const records = files.filter((f) => RECORD.test(path.basename(f)) && read(root, f) !== null);
@@ -252,7 +255,7 @@ function run({ root, base, filesArg, today, uiPaths, uxRules }) {
     const { fm } = parse(read(root, f));
     if (fm.prototype === 'sync-needed' && fm.sync_due && fm.sync_due < today) errs.push(`${f}: prototype sync was due ${fm.sync_due}. Update the app prototype, then set prototype: synced.`);
   }
-  if (errs.length) return { code: 1, out: ['ux-gate: BLOCKED', ...errs.map((x) => `- ${x}`)] };
+  if (errs.length) return { code: 1, out: ['ux-gate: BLOCKED', ...errs.map((x) => `- ${oneLine(x)}`)] };
   return { code: 0, out: [`ux-gate: ok (${ui.length} UI files, ${records.length} UX record${records.length === 1 ? '' : 's'}).`] };
 }
 
@@ -449,6 +452,10 @@ function selfTest() {
   git(T, ['reset', '-q', '--hard', 'main']);
   w('src/ui/Główny.tsx', 'x'); commit();
   expect(1, 'a UI file with a non-ASCII name needs a record', /no UX record/);
+  git(T, ['reset', '-q', '--hard', 'main']);
+  w('src/ui/a\n::error::b.tsx', 'x'); commit();
+  expect(1, 'a UI file with a line break in its name needs a record', /no UX record/);
+  if (/^::/m.test(gate().out.join('\n'))) fail('a file name must not start a line of the output');
   // A read that fails is exit 2 with the reason, never a pass.
   const cli = () => require('child_process').spawnSync(process.execPath, [__filename, '--base', 'main', '--today', '2026-11-23'], { cwd: T, encoding: 'utf8' });
   const broken = (what, re) => { const c = cli(); if (c.status !== 2 || !re.test(c.stderr)) fail(`${what}: want exit 2, got ${c.status}\n${c.stdout}${c.stderr}`); };
@@ -475,7 +482,7 @@ if (require.main === module) {
     if (text === null) { console.error(`ux-gate: ${f} is not committed (the prompt is built from HEAD).`); process.exit(2); }
     const cp = criticPrompt(f, parse(text).sec, config(root).ux_rules || '', blobOf(root));
     console.log(`${cp.text}\ncritic_prompt: ${cp.hash}`);
-  } catch (err) { console.error(`ux-gate: ${err.message}`); process.exit(2); } else {
+  } catch (err) { console.error(`ux-gate: ${oneLine(err.message)}`); process.exit(2); } else {
     const opt = (k) => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : undefined; };
     let root;
     try { root = git(process.cwd(), ['rev-parse', '--show-toplevel']); } catch { console.error('ux-gate: not inside a git repo'); process.exit(2); }
@@ -483,7 +490,7 @@ if (require.main === module) {
       const r = run({ root, base: opt('--base'), filesArg: opt('--files'), today: opt('--today') || new Date().toISOString().slice(0, 10), uiPaths: opt('--ui-paths'), uxRules: opt('--ux-rules') });
       console[r.code ? 'error' : 'log'](r.out.join('\n'));
       process.exit(r.code);
-    } catch (err) { console.error(`ux-gate: ${err.message}`); process.exit(2); }
+    } catch (err) { console.error(`ux-gate: ${oneLine(err.message)}`); process.exit(2); }
   }
 }
 module.exports = { run, parse, checkRecord, criticPrompt };

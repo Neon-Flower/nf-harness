@@ -3,9 +3,9 @@
 ## 0.22.5
 
 - UX gate: overdue prototype syncs block again in big repos. The list of all files was over node's default output limit of 1 MiB, the error was caught, and the check silently found no records. A read that fails or is cut now ends in exit 2 with the git command that failed; so does a `.planning/config.json` that is not valid JSON (it counted as "no ui_paths, nothing to check"). A file whose name has non-ASCII letters is seen.
-- Review gate: a git that times out or is killed, and a crash of the check, refuse the push (they counted as "not a gated repo" or passed). A failed `git status` is not a clean tree; a `config.json` that cannot be read means nothing counts as docs.
-- Docs gate: exit 2 when git cannot read the diff (a wrong base ref passed as "no source change"). Ship checks: a failed `git status` does not mark the commit ready. `proto-a11y`: exit 2 when the folder has no screens.
-- Reusable workflows `ux-gate` and `pr-scan`: an error when GitHub lists fewer files than the PR changes (its limit is 3000).
+- Review gate: a git that times out or is killed, and a crash of the check, refuse the push (they counted as "not a gated repo" or passed). A failed `git status` is not a clean tree; a `config.json` that cannot be read means nothing counts as docs. A repo that git refuses to read (another user's) or whose `.planning` cannot be read is still gated, and `git push --all` is refused when the branches cannot be listed.
+- Docs gate: exit 2 when git cannot read the diff (a wrong base ref passed as "no source change") or `config.json` is not valid JSON. Ship checks: a failed `git status` does not mark the commit ready. `proto-a11y`: exit 2 when the folder has no screens.
+- Reusable workflows `ux-gate` and `pr-scan`: an error when GitHub lists fewer files than the PR changes (its limit is 3000). A changed file with a line break in its name is scanned for secrets.
 - Before you update: records with `prototype: sync-needed` and a past `sync_due` block every UI change of that repo. Product repos run a pinned copy (`scripts/nf-ux-gate.cjs`) that needs a refresh.
 
 ## 0.22.4

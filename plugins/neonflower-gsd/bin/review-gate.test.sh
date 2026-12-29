@@ -444,8 +444,16 @@ git -C "$R" switch -q docs-1
 S="$T/slow"; mkdir -p "$S"; printf '#!/bin/sh\nkill -9 $$\n' > "$S/git"; chmod +x "$S/git"
 [ "$(PATH="$S:$PATH" hook "$P" | grep -c 'did not finish')" = 1 ] || fail "a push must be refused when git is killed"
 (cd "$R" && PATH="$S:$PATH" node "$G" docs-only 2>&1 | grep -q 'git rev-parse did not finish') || fail "the CLI must say that git did not finish"
+printf '#!/bin/sh\n[ "$1" = for-each-ref ] && exit 128\nexec %s "$@"\n' "$(command -v git)" > "$S/git"
+[ "$(PATH="$S:$PATH" hook "git push --all origin" | grep -c 'cannot list the branches')" = 1 ] || fail "push --all must be refused when the branches cannot be listed"
 printf '#!/bin/sh\n[ "$1" = status ] && exit 128\nexec %s "$@"\n' "$(command -v git)" > "$S/git"
 (cd "$R" && PATH="$S:$PATH" node "$G" docs-only 2>&1 | grep -q 'git status failed') || fail "a failed git status is not a clean tree"
+rm "$S/git"
+# a repo git refuses to read (another user's), or a .planning nobody may read, is still a gated repo
+[ "$(GIT_TEST_ASSUME_DIFFERENT_OWNER=1 hook "git -c safe.directory=* push origin fix-1" | grep -c '"deny"')" = 1 ] || fail "a push must be refused in a repo of another user"
+if [ "$(id -u)" != 0 ]; then
+  chmod 000 "$R/.planning"; denied "$P" || { chmod 755 "$R/.planning"; fail "a push must be refused when .planning cannot be read"; }; chmod 755 "$R/.planning"
+fi
 # a config.json that is not JSON hides review_prompt_paths: nothing counts as docs
 printf '{ "neonflower": ' > "$R/.planning/config.json"; git -C "$R" add -A; git -C "$R" commit -q -m 'broken config'
 git -C "$R" switch -q -c docs-2; git -C "$R" update-ref refs/remotes/origin/main HEAD; add notes.md
@@ -454,6 +462,10 @@ git -C "$R" update-ref refs/remotes/origin/main main; git -C "$R" switch -q docs
 
 N="$T/plain"; git init -q -b main "$N" && git -C "$N" commit -q --allow-empty -m init
 denied "git push origin main" "$N" && fail "a repo without .planning is not gated"
+printf '#!/bin/sh\nkill -9 $$\n' > "$S/gh"; chmod +x "$S/gh"
+[ -z "$(PATH="$S:$PATH" hook "gh pr ready 5" "$N")" ] || fail "a gh that does not finish must not refuse a repo that is not gated"
+[ "$(PATH="$S:$PATH" hook "gh pr ready 5" | grep -c 'cannot read the head commit')" = 1 ] || fail "a gh that does not finish must refuse a gated repo"
+[ -z "$(hook "git -C $N/.git/HEAD lfs ls-files" "$N")" ] || fail "a git command in a folder that is a file is not refused"
 echo '{"neonflower":{"review_gate":false}}' > "$R/.planning/config.json"
 denied "git push origin docs-1" && fail "review_gate false turns the gate off"
 echo "review-gate self-test ok"
