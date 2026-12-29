@@ -21,10 +21,16 @@ const os = require('os');
 const { execFileSync, spawnSync } = require('child_process');
 
 const envFor = (gd) => (gd ? { ...process.env, GIT_DIR: gd } : process.env);
+// null = the command said no, or cannot run in that folder. A timeout, a kill or a cut output throws: it is not an answer, and
+// callers read null as "not a gated repo", "no alias" or "clean". gh and git fetch (network): null, their caller denies on it.
 const run = (cmd, args, cwd, gd) => {
   try {
-    return execFileSync(cmd, args, { cwd, env: envFor(gd), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 }).trim();
-  } catch { return null; }
+    return execFileSync(cmd, args, { cwd, env: envFor(gd), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000, maxBuffer: 256 << 20 }).trim();
+  } catch (e) {
+    const cut = e.code === 'ENOBUFS' || e.code === 'ETIMEDOUT' || e.signal; // first: a cut read can also carry an exit status
+    if (!cut || cmd === 'gh' || args[0] === 'fetch') return null;
+    throw new Error(`${cmd} ${args[0]} did not finish (${e.code || e.signal})`);
+  }
 };
 // c = { dir, gd }: the folder, and the git dir when the command names one (--git-dir, GIT_DIR)
 const git = (c, ...a) => run('git', a, c.dir, c.gd);
@@ -37,15 +43,24 @@ const exists = (c, ref) => git(c, 'show-ref', '--verify', '--quiet', ref) !== nu
 const gdTop = (gd) => (gd && path.basename(gd) === '.git' ? path.dirname(gd) : null);
 // inside the .git folder there is no toplevel: take the work tree of the common git dir
 const topOf = (c) => (c.gd ? gdTop(c.gd) : git(c, 'rev-parse', '--show-toplevel') || gdTop(git(c, 'rev-parse', '--path-format=absolute', '--git-common-dir')));
+// The folder that holds .git, read from the disk: git itself refuses to answer in a repo of another user.
+function repoAbove(dir) {
+  if (!fs.existsSync(dir)) return null;
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    if (d === path.dirname(d)) return null;
+  }
+}
 function gated(c) {
-  const top = topOf(c);
-  if (!top) return Boolean(c.gd) || git(c, 'rev-parse', '--is-inside-git-dir') === 'true'; // an unusual git dir: fail closed
+  let top = topOf(c);
+  if (!top && (c.gd || git(c, 'rev-parse', '--is-inside-git-dir') === 'true')) return true; // an unusual git dir: fail closed
+  if (!top) top = repoAbove(c.dir);
+  if (!top) return false;
   const cfg = path.join(top, '.planning', 'config.json');
-  if (!fs.existsSync(cfg)) return false;
   try {
     const j = JSON.parse(fs.readFileSync(cfg, 'utf8'));
     return !(j.neonflower && j.neonflower.review_gate === false) && j['neonflower.review_gate'] !== false;
-  } catch { return true; }
+  } catch (e) { return e.code !== 'ENOENT' && e.code !== 'ENOTDIR'; } // only a missing file means not gated
 }
 
 function base(c, override) {
@@ -93,7 +108,7 @@ function docsCheck(c, sha) {
 function docsTest(c, sha) {
   const until = Date.now() + CHECK_MS;
   const top = topOf(c) || c.dir;
-  let j = {}; try { j = JSON.parse(fs.readFileSync(path.join(top, '.planning', 'config.json'), 'utf8')); } catch { /* none */ }
+  let j = {}; try { j = JSON.parse(fs.readFileSync(path.join(top, '.planning', 'config.json'), 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; } // unreadable: its review_prompt_paths are unknown
   let extra = (j.neonflower || {}).review_prompt_paths || j['neonflower.review_prompt_paths'] || [];
   if (typeof extra === 'string') extra = extra.split(',');
   extra = extra.map((x) => String(x).trim().replace(/^\.\//, '')).filter(Boolean);
@@ -327,7 +342,11 @@ function pushTargets(c, a) {
   for (let k = 0; k < a.length; k++) { if (VALUE_OPTS.test(a[k])) k++; else if (!a[k].startsWith('-')) pos.push(a[k]); }
   const out = [];
   const all = has('--all', '--branches', '--mirror');
-  if (all) for (const r of (git(c, 'for-each-ref', '--format=%(refname)', 'refs/heads') || '').split('\n').filter(Boolean)) out.push({ c, rev: r });
+  if (all) {
+    const heads = git(c, 'for-each-ref', '--format=%(refname)', 'refs/heads');
+    if (heads === null) return [{ c, deny: PLAIN('cannot list the branches this pushes') }];
+    for (const r of heads.split('\n').filter(Boolean)) out.push({ c, rev: r });
+  }
   const refs = pos.slice(1);
   for (let k = 0; k < refs.length; k++) {
     if (refs[k] === 'tag') { k++; continue; }
@@ -519,7 +538,9 @@ function cli(argv) {
   }
   if (!['record', 'docs-only', 'round'].includes(argv[0])) { console.error('usage: review-gate.cjs round|record|docs-only|check (see the header)'); return 2; }
   // a round logs the review of HEAD; its fixes may already sit uncommitted in the tree (code-review --fix)
-  if (argv[0] !== 'round' && git(c, 'status', '--porcelain', '--untracked-files=no')) { console.error('review gate: uncommitted changes. Commit the review fixes first; a record covers one commit.'); return 1; }
+  const dirty = argv[0] === 'round' ? '' : git(c, 'status', '--porcelain', '--untracked-files=no');
+  if (dirty === null) { console.error('review gate: git status failed, so uncommitted changes cannot be ruled out.'); return 1; }
+  if (dirty) { console.error('review gate: uncommitted changes. Commit the review fixes first; a record covers one commit.'); return 1; }
   const def = base(c); const b = base(c, opt('--base'));
   // --base may only widen the review: it must be at or before the merge base with the default base
   const defMb = def && git(c, 'merge-base', def, sha);
@@ -575,7 +596,9 @@ const deny = (why) => fs.writeSync(1, JSON.stringify({ hookSpecificOutput: { hoo
 
 if (require.main === module) {
   const child = process.argv[2] === 'hook-check';
-  if (process.argv.length > 2 && !child) process.exit(cli(process.argv.slice(2)));
+  if (process.argv.length > 2 && !child) {
+    try { process.exit(cli(process.argv.slice(2))); } catch (e) { console.error(`review gate: ${e.message}`); process.exit(2); }
+  }
   let buf = '';
   process.stdin.on('data', (d) => { buf += d; });
   process.stdin.on('end', () => {
@@ -587,8 +610,7 @@ if (require.main === module) {
       else if (r.stdout && r.stdout.length) fs.writeSync(1, r.stdout);
       return;
     }
-    let why = null;
-    try { why = verdict(JSON.parse(buf || '{}')); } catch { /* garbage stdin or a crash: let the call pass */ }
+    const why = verdict(JSON.parse(buf || '{}')); // a crash ends this child with an error, and the parent refuses the command
     if (why) deny(why);
   });
 }

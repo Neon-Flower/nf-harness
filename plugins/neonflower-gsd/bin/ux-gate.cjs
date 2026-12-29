@@ -22,22 +22,34 @@ const OWNER_DEFAULT = ['wojciech', 'owner'];
 const EM = /^em\b.*https?:\/\/\S+/i;
 const RECORD = /(^|-)UX\.md$/;
 
-const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+// A failed or cut read throws and ends in exit 2: node's default 1 MiB output limit once hid every overdue record of a big repo.
+function gitOut(cwd, args) {
+  try { return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 << 20 }); } catch (e) {
+    throw new Error(`cannot read the repo: git ${args.join(' ')} failed (${e.code || e.signal || `exit ${e.status}`})`);
+  }
+}
+const git = (cwd, args) => gitOut(cwd, args).trim();
+const oneLine = (s) => s.replace(/[\r\n]+/g, ' '); // a line break in a file name must not start a workflow command in the CI log
 const list = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((s) => String(s).trim()).filter(Boolean);
 function globRe(g) {
   if (g.endsWith('/')) g += '**';
   const re = g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\//g, '\u0001').replace(/\*\*/g, '\0').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')
     .replace(/\u0001/g, '(?:.*/)?').replace(/\0/g, '.*');
-  return new RegExp(`^${re}$`);
+  return new RegExp(`^${re}$`, 's'); // s: a file name may hold a line break
 }
 
-// Content at the commit being checked (HEAD), so uncommitted edits cannot pass the gate; null = not there.
+// Content at the commit being checked (HEAD), so uncommitted edits cannot pass the gate; null = not in the commit, any other failure throws.
 function read(root, f) {
-  try { return execFileSync('git', ['show', `HEAD:${f}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 }); } catch { return null; }
+  try { return gitOut(root, ['show', `HEAD:${f}`]); } catch (e) {
+    if (gitOut(root, ['ls-tree', '-z', '--full-tree', 'HEAD', '--', f])) throw e;
+    return null;
+  }
 }
 
 function config(root) {
-  try { return JSON.parse(read(root, '.planning/config.json')).neonflower || {}; } catch { return {}; }
+  const t = read(root, '.planning/config.json');
+  if (t === null) return {};
+  try { return JSON.parse(t)?.neonflower || {}; } catch { throw new Error('.planning/config.json at HEAD is not valid JSON'); }
 }
 
 function changedFiles(root, base, filesArg) {
@@ -48,7 +60,7 @@ function changedFiles(root, base, filesArg) {
     }
   }
   if (!base) throw new Error('no base: pass --base <ref> or --files <list>');
-  return git(root, ['diff', '--name-only', `${base}...HEAD`]).split('\n').filter(Boolean);
+  return gitOut(root, ['diff', '--name-only', '-z', `${base}...HEAD`]).split('\0').filter(Boolean);
 }
 
 // A record: frontmatter + "## Section" blocks; table rows as arrays of trimmed cells (header and --- rows dropped).
@@ -220,7 +232,9 @@ function run({ root, base, filesArg, today, uiPaths, uxRules }) {
   if (!ui.length && !rulesChanged) return { code: 0, out: [`ux-gate: no UI change in ${files.length} changed files.`] };
   const errs = [];
   let rules = new Set();
-  try { rules = new Set(ids(read(root, rulesPath).replace(/\r/g, '').split('\n').filter((l) => /^##\s+P-\d+/.test(l)).join('\n'))); } catch {
+  const rulesText = read(root, rulesPath);
+  if (rulesText !== null) rules = new Set(ids(rulesText.replace(/\r/g, '').split('\n').filter((l) => /^##\s+P-\d+/.test(l)).join('\n')));
+  else {
     errs.push(`the app has no UX rules file${rulesPath ? ` at ${rulesPath}` : ' (set neonflower.ux_rules)'}.`);
   }
   const records = files.filter((f) => RECORD.test(path.basename(f)) && read(root, f) !== null);
@@ -236,14 +250,12 @@ function run({ root, base, filesArg, today, uiPaths, uxRules }) {
   }
   if (rulesChanged && !recorded) errs.push(`${rulesPath} changed, but no UX record in this diff lists the change under ## Recorded.`);
   // Hotfix prototype syncs that are overdue block the next UI change.
-  let tracked = [];
-  try { tracked = git(root, ['ls-tree', '-r', '--name-only', 'HEAD']).split('\n').filter((f) => RECORD.test(path.basename(f))); } catch { /* not a git checkout */ }
+  const tracked = gitOut(root, ['ls-tree', '-r', '-z', '--full-tree', '--name-only', 'HEAD']).split('\0').filter((f) => RECORD.test(path.basename(f)));
   for (const f of tracked) {
-    const t = read(root, f); if (t === null) continue;
-    const { fm } = parse(t);
+    const { fm } = parse(read(root, f));
     if (fm.prototype === 'sync-needed' && fm.sync_due && fm.sync_due < today) errs.push(`${f}: prototype sync was due ${fm.sync_due}. Update the app prototype, then set prototype: synced.`);
   }
-  if (errs.length) return { code: 1, out: ['ux-gate: BLOCKED', ...errs.map((x) => `- ${x}`)] };
+  if (errs.length) return { code: 1, out: ['ux-gate: BLOCKED', ...errs.map((x) => `- ${oneLine(x)}`)] };
   return { code: 0, out: [`ux-gate: ok (${ui.length} UI files, ${records.length} UX record${records.length === 1 ? '' : 's'}).`] };
 }
 
@@ -424,6 +436,38 @@ function selfTest() {
   w('files.txt', 'other/ui/x.tsx\n');
   r = run({ root: T, filesArg: path.join(T, 'files.txt'), today: '2026-11-23', uiPaths: '["other/ui/"]', uxRules: 'design/PATTERNS.md' });
   if (r.code !== 1 || !/no UX record/.test(r.out.join('\n'))) fail(`--ui-paths must override the config\n${r.out.join('\n')}`);
+  // A long file list (over node's 1 MiB default): the overdue check still runs.
+  git(T, ['switch', '-q', 'main']); git(T, ['switch', '-q', '-c', 'long']);
+  const LF = '.planning/quick/2-x/UX.md', NONE = '---\nscope: quick 2\nverdict: none\nreason: same render\n---\n';
+  w('.planning/quick/0-x/UX.md', `---\nscope: quick 0\nverdict: pass\nprototype: sync-needed\nsync_due: 2026-11-20\n---\n`); commit();
+  git(T, ['branch', '-f', 'main', 'HEAD']);
+  w('src/ui/list.tsx', 'y'); w(LF, NONE); commit();
+  const blob = git(T, ['rev-parse', 'HEAD:README.md']);
+  const long = Array.from({ length: 8000 }, (_, i) => `100644 ${blob}\tdata/${'x'.repeat(180)}/${i}\n`).join('');
+  execFileSync('git', ['update-index', '--index-info'], { cwd: T, input: long });
+  git(T, ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'long']); // no add: the files exist only in the commit
+  if (gitOut(T, ['ls-tree', '-r', '--name-only', 'HEAD']).length <= 1 << 20) fail('the long list must be over 1 MiB');
+  expect(1, 'an overdue record in a repo with a long file list blocks', /0-x\/UX\.md: prototype sync was due 2026-11-20/);
+  // A UI file with a non-ASCII name counts (git quotes such names without -z).
+  git(T, ['reset', '-q', '--hard', 'main']);
+  w('src/ui/Główny.tsx', 'x'); commit();
+  expect(1, 'a UI file with a non-ASCII name needs a record', /no UX record/);
+  git(T, ['reset', '-q', '--hard', 'main']);
+  w('src/ui/a\n::error::b.tsx', 'x'); commit();
+  expect(1, 'a UI file with a line break in its name needs a record', /no UX record/);
+  if (/^::/m.test(gate().out.join('\n'))) fail('a file name must not start a line of the output');
+  // A read that fails is exit 2 with the reason, never a pass.
+  const cli = () => require('child_process').spawnSync(process.execPath, [__filename, '--base', 'main', '--today', '2026-11-23'], { cwd: T, encoding: 'utf8' });
+  const broken = (what, re) => { const c = cli(); if (c.status !== 2 || !re.test(c.stderr)) fail(`${what}: want exit 2, got ${c.status}\n${c.stdout}${c.stderr}`); };
+  w(cfgFile, '{ "neonflower": '); commit();
+  broken('a config that is not JSON', /config\.json at HEAD is not valid JSON/);
+  git(T, ['reset', '-q', '--hard', 'main']);
+  w('src/ui/list.tsx', 'z'); w(LF, NONE); commit();
+  const gone = (rev) => { const id = git(T, ['rev-parse', rev]); fs.rmSync(path.join(T, '.git/objects', id.slice(0, 2), id.slice(2))); };
+  gone('HEAD:.planning/quick/0-x/UX.md');
+  broken('an unreadable record', /cannot read the repo: git show HEAD:\.planning\/quick\/0-x\/UX\.md failed/);
+  gone('HEAD:design');
+  broken('an unreadable file list', /cannot read the repo: git /);
   fs.rmSync(T, { recursive: true, force: true });
   console.log('ux-gate self-test ok');
 }
@@ -431,14 +475,14 @@ function selfTest() {
 if (require.main === module) {
   const a = process.argv.slice(2);
   if (a.includes('--self-test')) selfTest();
-  else if (a.includes('--critic-prompt')) {
+  else if (a.includes('--critic-prompt')) try {
     const root = git(process.cwd(), ['rev-parse', '--show-toplevel']);
     const f = path.relative(root, path.resolve(a[a.indexOf('--critic-prompt') + 1] || '')).split(path.sep).join('/');
     const text = read(root, f);
     if (text === null) { console.error(`ux-gate: ${f} is not committed (the prompt is built from HEAD).`); process.exit(2); }
     const cp = criticPrompt(f, parse(text).sec, config(root).ux_rules || '', blobOf(root));
     console.log(`${cp.text}\ncritic_prompt: ${cp.hash}`);
-  } else {
+  } catch (err) { console.error(`ux-gate: ${oneLine(err.message)}`); process.exit(2); } else {
     const opt = (k) => { const i = a.indexOf(k); return i >= 0 ? a[i + 1] : undefined; };
     let root;
     try { root = git(process.cwd(), ['rev-parse', '--show-toplevel']); } catch { console.error('ux-gate: not inside a git repo'); process.exit(2); }
@@ -446,7 +490,7 @@ if (require.main === module) {
       const r = run({ root, base: opt('--base'), filesArg: opt('--files'), today: opt('--today') || new Date().toISOString().slice(0, 10), uiPaths: opt('--ui-paths'), uxRules: opt('--ux-rules') });
       console[r.code ? 'error' : 'log'](r.out.join('\n'));
       process.exit(r.code);
-    } catch (err) { console.error(`ux-gate: ${err.message}`); process.exit(2); }
+    } catch (err) { console.error(`ux-gate: ${oneLine(err.message)}`); process.exit(2); }
   }
 }
 module.exports = { run, parse, checkRecord, criticPrompt };
