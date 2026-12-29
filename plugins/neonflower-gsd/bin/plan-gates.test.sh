@@ -3,7 +3,7 @@
 # Run: bash bin/plan-gates.test.sh [plugin folder]     The plugin folder is for a check of another version of this plugin.
 set -u
 ROOT="$(cd "${1:-$(dirname "$0")/..}" && pwd)"; T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-export npm_config_cache="${npm_config_cache:-$HOME/.npm}"; unset CLAUDE_CONFIG_DIR GSD_HOME GSD_GATE_PHASE_DIR
+export LC_ALL=C npm_config_cache="${npm_config_cache:-$HOME/.npm}"; unset CLAUDE_CONFIG_DIR GSD_HOME GSD_GATE_PHASE_DIR
 
 check_version() { # <gsd version>: prints one line per case, returns 1 on any wrong verdict
   local v="$1" H="$T/$1" P bad=0 gates; P="$H/project"; mkdir -p "$H/.claude" "$P/.planning/phases"
@@ -31,7 +31,7 @@ check_version() { # <gsd version>: prints one line per case, returns 1 on any wr
     # shellcheck disable=SC2053 # $5 is a pattern
     if [[ "$got" == $5 ]]; then echo "ok   $v $1: $3"; else echo "FAIL $v $1: $3: ${got:0:160}"; bad=1; fi
   }
-  local d='.planning/phases/07-it'\''s a demo'; mkdir -p "$d-pass" "$d-block"
+  local d='.planning/phases/07-it'\''s a łódź'; mkdir -p "$d-pass" "$d-block"
   echo 'proceed: yes' > "$d-pass/07-DISCOVERY.md"; echo 'proceed: no' > "$d-block/07-DISCOVERY.md"
   echo 'gap_closure: true' > "$d-pass/07-02-PLAN.md"
   for n in 02 03; do echo 'gap_closure: true' > "$d-block/07-$n-PLAN.md"; done; touch "$d-block/07-02-SUMMARY.md"

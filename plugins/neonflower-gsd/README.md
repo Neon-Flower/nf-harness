@@ -106,9 +106,9 @@ UX gate rollout per app: ONE product PR that adds the rules file (`PATTERNS.md`)
    ```bash
    B="$HOME/gsd-agents-before"
    for f in "$B"/gsd-*.md; do t="$HOME/.claude/agents/$(basename "$f")"; [ -f "$t" ] || continue
-     E="$(sed -n '2,/^---$/{/^effort:/p}' "$f")" awk 'NR==1{print;next} !d&&/^effort:/{next} !d&&/^---$/{if(ENVIRON["E"]!="")print ENVIRON["E"];d=1} {print}' "$t" > "$t.new" && mv "$t.new" "$t"
+     E="$(sed -n '2,/^---$/{/^effort:/p;}' "$f")" awk 'NR==1{print;next} !d&&/^effort:/{next} !d&&/^---$/{if(ENVIRON["E"]!="")print ENVIRON["E"];d=1} {print}' "$t" > "$t.new" && mv "$t.new" "$t"
    done
-   diff <(cd "$B" && grep -H '^effort:' gsd-*.md) <(cd ~/.claude/agents && grep -H '^effort:' gsd-*.md) && echo "effort lines are back"
+   diff <(cd "$B" && grep -H '^effort:' gsd-*.md) <(cd ~/.claude/agents && grep -H '^effort:' gsd-*.md) && echo "effort lines are back" && rm -r "$B"
    ```
 
 ## Known limits
