@@ -3,7 +3,7 @@
 // Records live inside .git like the ship gate's marker: <git common dir>/nf-reviews/<sha>.json (the tree stays clean).
 // Only repos with .planning/config.json are gated; neonflower.review_gate: false turns it off for a repo.
 // In a gated repo the hook fails closed: a command that looks like a push or PR but whose target it cannot tell is refused.
-//   review-gate.cjs                     PreToolUse hook on Bash (JSON on stdin): denies git push, gh pr create, gh pr ready
+//   review-gate.cjs                     PreToolUse hook on Bash (JSON on stdin): denies git push, gh pr create|new|ready and the same through gh api
 //   review-gate.cjs round code|security|security-fix --from base|<rev> --findings N
 //                                       logs one review round of the diff <from>..HEAD (base = merge base with the base branch)
 //   review-gate.cjs fix-diff --from <rev> [--name-only]
@@ -263,9 +263,18 @@ function fixRounds(rounds) {
   return max;
 }
 const PLAIN = (why) => `Review gate: ${why}. Say the push plainly in its own command: git push origin <branch> (or gh pr create / gh pr ready from the branch's folder).`;
+const MOVED = (sub) => `Review gate: git ${sub} and the push (or PR) are in one command, so the gate would check the commit from before git ${sub}. Run git ${sub} in its own command first, then push in the next one.`;
 
 // --- command parsing ---
-const PUSHY = /\bgit\b[\s\S]*\bpush\b|\bgh\b[\s\S]*\bpr\s+(create|ready)\b/;
+const PUSHY = /\bgit\b[\s\S]*\bpush\b|\bgh\b[\s\S]*\bpr\s+(?:-\S+\s+(?:[^\s-]\S*\s+)?)*(create|new|ready)\b/;
+// The same two PR commands through gh api: a write to .../pulls, or a GraphQL mutation.
+const API_WRITE = /(?:^|\s)(?:-[fF]|--(?:raw-)?field\b|--input\b|(?:-X|--method)[\s=]*["']?POST\b)/i;
+const API_PULLS = /\/pulls\/?(?![\w/-])/;
+const API_MUTATION = /\b(?:createPullRequest|markPullRequestReadyForReview)\b/;
+const pushy = (s) => PUSHY.test(s) || (/\bgh\b/.test(s) && (API_MUTATION.test(s) || (API_PULLS.test(s) && API_WRITE.test(s))));
+// git commands that move a branch or HEAD: a push after one of them in the same command sends a commit the gate never saw.
+const MOVES = new Set(['commit', 'merge', 'switch', 'checkout', 'reset', 'rebase', 'cherry-pick', 'revert', 'pull', 'am', 'update-ref', 'symbolic-ref']);
+const MOVE_WORD = new RegExp(`\\bgit\\b[^\\n]*\\b(?:${[...MOVES].join('|')})\\b`);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 const DATA = new Set(['cat', 'tee', 'git', 'gh', 'head', 'tail', 'sed', 'awk', 'grep', 'wc', 'jq', 'read', 'mapfile', 'sort', 'uniq', 'diff', 'base64', 'printf', 'echo']);
 // Something that runs the text it is given: `… | bash`, or bash, source, . and eval in front of $( ), <( ) or a backtick.
@@ -281,7 +290,7 @@ function heredocs(s) {
     if (ends.length) {
       const e = ends[0];
       if (line.replace(/^\t+/, '').trim() === e.word) { ends.shift(); noJoin(); continue; }
-      if (e.mode === 'keep') out.push(line); else if (e.mode === 'runner' && PUSHY.test(line)) wrapper = true;
+      if (e.mode === 'keep') out.push(line); else if (e.mode === 'runner' && pushy(line)) wrapper = true;
       if (e.mode !== 'keep' && !e.quoted) loose.push(line);
       continue;
     }
@@ -384,10 +393,25 @@ function pushTargets(c, a) {
   return out;
 }
 
-function ghTarget(c, t, i) {
-  const a = t.slice(i + 3);
+// The command words of a gh call may stand behind flags (gh pr -R o/r create): 'create', 'ready', 'api' (a PR write) or null.
+// raw: the unparsed text, because a GraphQL query is quoted prose to the parser.
+function ghCall(t, i, raw = '') {
+  const words = []; const args = [];
+  for (let k = i + 1; k < t.length; k++) {
+    if (words.length === 2 || (words[0] === 'api')) args.push(t[k]);
+    else if (!t[k].startsWith('-')) words.push(t[k]);
+    else { args.push(t[k]); if (!t[k].includes('=') && (t[k].startsWith('--') || t[k].length === 2) && k + 1 < t.length) args.push(t[++k]); }
+  }
+  const [noun, verb] = words;
+  if (noun === 'pr' && /^(create|new|ready)$/.test(verb || '')) return { kind: verb === 'ready' ? 'ready' : 'create', args };
+  const a = args.join(' ');
+  if (noun === 'api' && ((API_PULLS.test(a) && API_WRITE.test(a) && !/(?:-X|--method)[\s=]*GET\b/i.test(a)) || (/\bgraphql\b/.test(a) && API_MUTATION.test(raw)))) return { kind: 'api', args };
+  return null;
+}
+function ghTarget(c, { kind, args: a }) {
+  if (kind === 'api') return [{ c, deny: PLAIN('gh api opens a PR or marks it ready, and the gate cannot tell for which commit') }];
   const val = (...k) => { for (let j = 0; j < a.length; j++) { if (k.includes(a[j])) return a[j + 1] || ''; for (const x of k) if (a[j].startsWith(`${x}=`)) return a[j].slice(x.length + 1); } return undefined; };
-  if (t[i + 2] === 'create') {
+  if (kind === 'create') {
     const h = val('--head', '-H');
     if (h === undefined) return [{ c, rev: 'HEAD' }];
     if (h.includes(':') || !git(c, 'rev-parse', '--verify', '--quiet', `${h}^{commit}`)) return [{ c, deny: PLAIN(`cannot tell which local commit --head ${h} is`) }];
@@ -425,6 +449,19 @@ function aliasPushes(c, sub, depth) {
   return true;
 }
 
+// The git command that moves a branch behind sub (itself, or through aliases), else ''.
+function movesBranch(c, sub, depth) {
+  for (let n = 0; n < 5 && sub; n++) {
+    if (MOVES.has(sub)) return sub;
+    if (sub === 'push' || GIT_BUILTIN.has(sub)) return '';
+    const a = git(c, 'config', '--get', `alias.${sub}`);
+    if (!a) return '';
+    if (a.startsWith('!')) return analyze(a.slice(1), c.dir, depth + 1).moves;
+    sub = gitSub(['git', ...a.split(/\s+/)], 0, c).sub;
+  }
+  return '';
+}
+
 // Quoted strings run as commands: bash|sh|zsh -c '<str>' and eval '<str>'. They are parsed again, not treated as prose.
 const INNER = /(\b(?:bash|sh|zsh|dash|ksh)\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*c\s+|\beval\s+)("(?:[^"\\]|\\.)*"|'[^']*')/g;
 const unq = (q) => (q[0] === '"' ? q.slice(1, -1).replace(/\\(["\\$`])/g, '$1') : q.slice(1, -1));
@@ -432,13 +469,13 @@ const unq = (q) => (q[0] === '"' ? q.slice(1, -1).replace(/\\(["\\$`])/g, '$1') 
 // Everything a command would push or open: items { c, rev } or { c, deny }, how many push/PR commands the parser read,
 // how many the raw text holds, whether a wrapper hides one, and every folder it visits.
 function analyze(text, cwd, depth = 0) {
-  const res = { items: [], cmds: 0, direct: 0, wrapper: false, varDir: false, dirs: [cwd] };
-  if (depth > 3) { res.wrapper = PUSHY.test(text); return res; }
+  const res = { items: [], cmds: 0, direct: 0, wrapper: false, varDir: false, moves: '', dirs: [cwd] };
+  if (depth > 3) { res.wrapper = pushy(text); return res; }
   const h = heredocs(text);
   res.wrapper = h.wrapper;
   // A push inside a substitution is refused, whatever quotes stand around it (2026-12-24: echo "$(git push …)" passed as prose).
   for (const x of [...substitutions(h.text), ...substitutions(h.loose, true).map((y) => ({ text: y.text }))]) {
-    if (!PUSHY.test(x.text)) continue;
+    if (!pushy(x.text)) { if (x.at !== undefined && MOVE_WORD.test(x.text)) res.moves = res.moves || analyze(x.text, cwd, depth + 1).moves; continue; }
     const r = analyze(x.text, cwd, depth + 1);
     if (r.items.length || r.direct || r.wrapper || (x.at !== undefined && RUNS_NEXT.test(h.text.slice(Math.max(0, x.at - 200), x.at)))) { res.wrapper = true; res.varDir = res.varDir || r.varDir; res.dirs.push(...r.dirs); }
   }
@@ -447,7 +484,7 @@ function analyze(text, cwd, depth = 0) {
   let b = 0;
   for (const m of mask.matchAll(/&&|\|\||[;\n]|$/g)) {
     const p = mask.slice(b, m.index).search(PIPED);
-    if (p >= 0 && PUSHY.test(h.text.slice(b, b + p))) res.wrapper = true;
+    if (p >= 0 && pushy(h.text.slice(b, b + p))) res.wrapper = true;
     b = m.index + m[0].length;
   }
   const inner = []; const used = new Set();
@@ -455,7 +492,7 @@ function analyze(text, cwd, depth = 0) {
   const pre = h.text.replace(scan, (m, p, q) => (p === undefined ? m : (inner.push(unq(q)), `${p}__INNER${inner.length - 1}__`)));
   // other quoted text is prose, unless it mentions a push and goes to a command that may run it (ssh, python -c, xargs)
   for (const m of pre.matchAll(/"(?:[^"\\]|\\.)*"|'[^']*'/g)) {
-    if (!PUSHY.test(m[0])) continue;
+    if (!pushy(m[0])) continue;
     const t = tokens(unquote(pre.slice(0, m.index)).split(/&&|\|\||[;&|\n(]/).pop());
     if (!HARMLESS.has(word(t, cmdStart(t, {})))) res.wrapper = true;
   }
@@ -463,18 +500,23 @@ function analyze(text, cwd, depth = 0) {
 
   // raw pass: split at every separator and substitution; a push here that the parser misses is hidden
   for (const seg of s.split(/\$\(|`|&&|\|\||[;&|\n(){}]/)) {
-    if (!PUSHY.test(seg)) continue;
+    if (!pushy(seg)) continue;
     const t = tokens(seg); const i = cmdStart(t, {}); const w = word(t, i);
     if (w === 'git' && gitSub(t, i, { dir: '/' }).sub === 'push') res.direct++;
-    else if (w === 'gh' && t[i + 1] === 'pr' && /^(create|ready)$/.test(t[i + 2] || '')) res.direct++;
+    else if (w === 'gh' && ghCall(t, i)) res.direct++;
     else if (!HARMLESS.has(w)) res.wrapper = true;
   }
 
   while (/\$\([^()]*\)/.test(s)) s = s.replace(/\$\([^()]*\)/g, '$SUB');
   s = s.replace(/`[^`]*`/g, '$SUB').replace(/\d*>&\d+|&>>?\s*\S+|\d*>>?\s*\S+|(?<!<)<(?!<)\s*\S+/g, ' '); // redirections are not arguments
   let dir = cwd; let gd;
+  // after a git command that moves the branch, the commit the gate can read is not the one that is sent
+  const send = (items) => res.items.push(...items.map((x) => (res.moves ? { ...x, deny: MOVED(res.moves) } : x)));
   for (const seg of s.split(/&&|\|\||[;&|\n]/)) {
     const t = tokens(seg); const env = {}; const i = cmdStart(t, env); const w = word(t, i);
+    // `then git commit`, `do git merge`: the push parser leaves these to the raw pass above, a move must be seen here
+    const m = tokens(seg.replace(/^[\s({!]*(?:(?:if|then|elif|else|while|until|do)\s+[\s({!]*)+/, '')); const mi = cmdStart(m, {});
+    if (word(m, mi) === 'git') { const g = gitSub(m, mi, { dir, gd }); res.moves = res.moves || (g.deny ? '' : movesBranch(g.c, g.sub, depth)); }
     if ((w === 'cd' || w === 'pushd') && t[i + 1] && t[i + 1] !== '-') { if (t[i + 1].includes('$')) res.varDir = true; dir = path.resolve(dir, home(t[i + 1])); res.dirs.push(dir); continue; }
     if (w === 'export') { for (const x of t.slice(i + 1)) if (x.startsWith('GIT_DIR=')) { if (x.includes('$')) res.varDir = true; gd = path.resolve(dir, home(x.slice(8))); } continue; }
     if ((env.GIT_DIR || '').includes('$')) res.varDir = true;
@@ -483,20 +525,21 @@ function analyze(text, cwd, depth = 0) {
     if ((SHELLS.has(w) || w === 'eval') && ph) {
       used.add(Number(ph[1]));
       const r = analyze(inner[Number(ph[1])], dir, depth + 1);
-      res.items.push(...r.items); res.cmds += r.cmds; res.direct += r.direct; res.wrapper = res.wrapper || r.wrapper; res.varDir = res.varDir || r.varDir; res.dirs.push(...r.dirs);
+      send(r.items); res.moves = res.moves || r.moves; res.cmds += r.cmds; res.direct += r.direct; res.wrapper = res.wrapper || r.wrapper; res.varDir = res.varDir || r.varDir; res.dirs.push(...r.dirs);
     } else if (w === 'git') {
       const g = gitSub(t, i, c);
       if (t.some((x, k) => k > i && x.includes('$') && (/^(-C|--git-dir)$/.test(t[k - 1]) || x.startsWith('--git-dir=')))) res.varDir = true;
       if (g.deny) { res.cmds++; res.items.push({ c: g.c, deny: g.deny }); continue; }
-      if (g.sub === 'push') { res.cmds++; res.items.push(...pushTargets(g.c, g.args)); continue; }
+      if (g.sub === 'push') { res.cmds++; send(pushTargets(g.c, g.args)); continue; }
       const al = aliasPushes(g.c, g.sub, depth);
       if (al) { if (al !== 'maybe') res.cmds++; res.items.push({ c: g.c, deny: PLAIN(`git ${g.sub} is an alias that pushes, or one that the gate cannot read`) }); }
-    } else if (w === 'gh' && t[i + 1] === 'pr' && /^(create|ready)$/.test(t[i + 2] || '')) {
-      res.cmds++; res.items.push(...ghTarget(c, t, i));
+    } else if (w === 'gh') {
+      const call = ghCall(t, i, text);
+      if (call) { res.cmds++; send(ghTarget(c, call)); }
     }
   }
   // a -c or eval string the parser did not reach (inside $( ), a pipe into a shell) is hidden when it mentions a push
-  inner.forEach((x, k) => { if (!used.has(k) && PUSHY.test(x)) res.wrapper = true; });
+  inner.forEach((x, k) => { if (!used.has(k) && pushy(x)) res.wrapper = true; });
   return res;
 }
 

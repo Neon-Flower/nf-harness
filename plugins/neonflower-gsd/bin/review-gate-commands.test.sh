@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Self-test for the commands review-gate.cjs reads: a push after a command that moves the branch, and every spelling of the PR
+# commands. Every branch here has a passing record, so a refusal comes from the command alone.
+# Run: bash bin/review-gate-commands.test.sh [review-gate.cjs]
+set -u
+G="${1:-$(cd "$(dirname "$0")" && pwd)/review-gate.cjs}"; T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+R="$T/app"; N="$T/plain"; bad=0; NL=$'\n'
+git init -q --bare -b main "$T/origin.git"
+git init -q -b main "$R" && mkdir -p "$R/.planning" && echo '{}' > "$R/.planning/config.json"
+git -C "$R" add -A && git -C "$R" commit -q -m init && git -C "$R" remote add origin "$T/origin.git" && git -C "$R" push -q origin main && git -C "$R" fetch -q origin
+git -C "$R" switch -q -c fix-1 && echo x > "$R/a.ts" && git -C "$R" add -A && git -C "$R" commit -q -m a
+(cd "$R" && node "$G" round code --from base --findings 0 && node "$G" round security --from base --findings 0 && node "$G" record) >/dev/null || { echo "FAIL: record"; exit 1; }
+git init -q -b main "$N" && git -C "$N" commit -q --allow-empty -m init
+git -C "$R" config alias.ci commit; git -C "$R" config alias.cc ci; git -C "$R" config alias.save '!git add -A && git commit -m wip'; git -C "$R" config alias.st status
+
+hook() { node -e 'process.stdout.write(JSON.stringify({tool_name:"Bash",cwd:process.argv[2],tool_input:{command:process.argv[1]}}))' "$1" "${2:-$R}" | node "$G"; }
+no() { local o; o="$(hook "$2" "${4:-$R}")"; grep -q '"deny"' <<< "$o" && grep -q -- "${3:-}" <<< "$o" || { echo "FAIL must be refused: $1: ${o:0:200}"; bad=1; }; }
+ok() { local o; o="$(hook "$2" "${3:-$R}")"; [ -z "$o" ] || { echo "FAIL must pass: $1: ${o:0:200}"; bad=1; }; }
+P='git push origin fix-1'; M='in one command'
+
+# --- 1. a push in one command with a git command that moves the branch ---
+ok 'a push of the reviewed commit' "$P"
+for c in 'commit -am x' 'merge origin/main' 'switch main' 'checkout fix-1' 'reset --hard HEAD~1' 'rebase origin/main' 'cherry-pick abc' 'revert HEAD' 'pull --rebase' 'am x.patch'; do
+  no "git ${c%% *} && push" "git $c && $P" "git ${c%% *} and the push"
+done
+no 'commit; push' "git commit -m 'a b'; $P" "$M"
+no 'commit, new line, push' "git add -A${NL}git commit -m x${NL}$P" "$M"
+no 'commit with a heredoc message, then push' "git commit -F - <<'EOF'${NL}fix: x${NL}EOF${NL}$P" "$M"
+no 'commit in an if, then push' "if ! git diff --cached --quiet; then git commit -m x; fi; $P" "$M"
+no 'commit in a group, then push' "{ git add -A; git commit -m x; } && $P" "$M"
+no 'commit in a subshell, then push' "(git commit -m x) && $P" "$M"
+no 'commit in $( ), then push' "out=\$(git commit -m x 2>&1); $P" "$M"
+no 'commit in bash -c, then push' "bash -c 'git commit -m x' && $P" "$M"
+no 'commit, then push in bash -c' "git commit -m x && bash -c '$P'" "$M"
+no 'commit and push in bash -c' "bash -c 'git commit -m x && $P'" "$M"
+no 'git -C commit, then push' "git -C $R commit -m x && $P" "$M"
+no 'env and options before commit' "GIT_EDITOR=true git -c user.name=x commit -m x && $P" "$M"
+no 'an alias of commit, then push' "git ci -m x && $P" "$M"
+no 'an alias of an alias' "git cc -m x && $P" "$M"
+no 'a shell alias that commits' "git save && $P" "$M"
+no 'commit, then gh pr create' 'git commit -m x && gh pr create --draft --title x' "$M"
+no 'switch, then gh pr ready' 'git switch fix-1 && gh pr ready' "$M"
+ok 'push, then switch' "$P && git switch main"
+ok 'git status, add, fetch and an alias of status, then push' "git status; git st; git add -A; git fetch origin; $P"
+ok 'names that hold the words' "git log --grep commit; git merge-base main fix-1; git add merge.ts; $P"
+ok 'a message that names them' "echo 'git commit and git merge'; $P"
+ok 'a commit without a push' "git commit -m 'then git push'"
+ok 'commit, then delete a remote branch' 'git switch main && git push origin --delete old'
+ok 'commit and push where the gate is off' 'git commit -m x && git push origin main' "$N"
+
+# --- 2. the other spellings of the PR commands: the branch has a second commit without a record ---
+echo y >> "$R/a.ts"; git -C "$R" commit -q -am b; H='has no passing review record'
+no 'gh pr create' 'gh pr create --draft --title x' "$H"
+no 'gh pr new' 'gh pr new --draft --title x' "$H"
+no 'gh -R o/r pr create' 'gh -R o/r pr create --title x' "$H"
+no 'gh --repo=o/r pr create' 'gh --repo=o/r pr create --title x' "$H"
+no 'gh pr -R o/r create' 'gh pr -R o/r create --title x' "$H"
+no 'gh pr --repo o/r new' 'gh pr --repo o/r new --title x' "$H"
+no 'gh pr -R o/r ready' 'gh pr -R o/r ready' "$H"
+no 'gh pr new --head' 'gh pr new --head fix-1 --title x' "$H"
+no 'gh pr new in $( )' 'echo "$(gh pr new --title x)"' 'cannot read'
+no 'gh pr -R in bash -c' "bash -c 'gh pr -R o/r create --title x'" "$H"
+no 'gh pr new through xargs' 'echo x | xargs gh pr new --title' 'cannot read'
+A='gh api opens a PR'
+no 'gh api pulls -f' 'gh api repos/o/r/pulls -f title=x -f head=fix-1 -f base=main' "$A"
+no 'gh api -X POST pulls --input' 'gh api -X POST /repos/o/r/pulls --input b.json' "$A"
+no 'gh api --method=POST pulls' 'gh api --method=POST "repos/o/r/pulls"' "$A"
+no 'gh api with a heredoc body' "gh api repos/o/r/pulls --input - <<'EOF'${NL}{\"title\":\"x\"}${NL}EOF" "$A"
+no 'gh api in $( )' 'url=$(gh api repos/o/r/pulls -f title=x --jq .html_url)' 'cannot read'
+no 'gh api graphql createPullRequest' "gh api graphql -f query='mutation { createPullRequest(input: {title: \"x\"}) { clientMutationId } }'" "$A"
+no 'gh api graphql markPullRequestReadyForReview' "gh api graphql -f query='mutation(\$i: ID!) { markPullRequestReadyForReview(input: {pullRequestId: \$i}) { clientMutationId } }' -f i=PR_1" "$A"
+ok 'gh pr list, view, checks, edit' 'gh pr list; gh pr view 5; gh pr checks 5; gh pr -R o/r view 5; gh pr edit 5 --title new'
+ok 'gh pr ready --undo' 'gh pr ready 5 --undo'
+ok 'gh pr list --search ready' 'gh pr list --search ready --state open'
+ok 'gh api: a list of PRs' 'gh api repos/o/r/pulls --paginate --jq ".[].number"'
+ok 'gh api: a list of PRs with fields' 'gh api -X GET repos/o/r/pulls -f state=open'
+ok 'gh api: a comment on a PR' 'gh api repos/o/r/pulls/5/comments -f body=x'
+ok 'gh api: a GraphQL query' "gh api graphql -f query='query { viewer { login } }'"
+ok 'a list of PRs in $( )' 'n=$(gh api repos/o/r/pulls --jq length); echo $n'
+ok 'python that reads the PR list' "python3 -c 'import os; os.system(\"gh api repos/o/r/pulls\")'"
+ok 'gh pr new where the gate is off' 'gh pr new --title x' "$N"
+[ $bad = 0 ] && echo "review-gate commands self-test ok"; exit $bad

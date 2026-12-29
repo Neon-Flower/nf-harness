@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.22.8
+
+Review gate:
+
+- A push, `gh pr create` or `gh pr ready` is refused when a git command that moves the branch stands before it in the same command (commit, merge, switch, checkout, reset, rebase, cherry-pick, revert, pull, am; also through an alias, in `bash -c`, a group or an `if`). The gate runs before the command, so it checked the old commit. Commit first, then push in the next command. A push first and a `git switch` after it still passes.
+- The other spellings of the PR commands are gated: `gh pr new`, flags before the words (`gh -R o/r pr create`, `gh pr -R o/r ready`), and `gh api` calls that open a PR or mark it ready (a write to `…/pulls`, the GraphQL mutations). Reading PRs with `gh api` passes.
+
 ## 0.22.6
 
 - Review gate: a push from a bare repo that git refuses to answer for (`safe.bareRepository`, or another user's repo) is refused with that reason, also when the push overrides it with its own `-c safe.*`. It counted as "not a gated repo". An unknown git command there is refused too: it may be an alias that pushes. Another user's linked worktree or submodule is refused even without `.planning`, because the gate cannot tell.
