@@ -464,6 +464,35 @@ N="$T/plain"; git init -q -b main "$N" && git -C "$N" commit -q --allow-empty -m
 denied "git push origin main" "$N" && fail "a repo without .planning is not gated"
 git clone -q --bare "$N" "$N/bare.git"
 denied "git push origin main" "$N/bare.git" || fail "a bare repo is refused, also below a repo that is not gated"
+# a bare repo git refuses to answer for: the push overrides that with its own -c safe.*, the gate must refuse with the reason
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=explicit
+refused() { [ "$(hook "$2" "$3" | grep -c 'git does not answer')" = 1 ] || fail "$1 must be refused with its reason"; }
+B="$T/bare.git"; ln -s "$B/refs" "$T/link"
+refused 'a push from a bare repo (safe.bareRepository)' "git -c safe.bareRepository=all push origin main" "$B"
+refused 'a push from a folder in a bare repo' "git -c safe.bareRepository=all push origin main" "$B/refs"
+refused 'a push from a link into a bare repo' "git -c safe.bareRepository=all push origin main" "$T/link"
+refused 'git -C <bare repo> push' "git -c safe.bareRepository=all -C $B push origin main" "$T"
+unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+GIT_TEST_ASSUME_DIFFERENT_OWNER=1 refused 'a push from a bare repo of another user' "git -c safe.directory=* push origin main" "$B"
+# worktree layouts: the bare repo is .bare behind a .git file, or .git itself; the root has no checkout and no .planning
+for L in "$T/layout1" "$T/layout2"; do
+  mkdir -p "$L/notes"; D=.bare; [ "$L" = "$T/layout2" ] && D=.git
+  git clone -q --bare "$R" "$L/$D"; [ $D = .git ] || echo 'gitdir: ./.bare' > "$L/.git"
+  git -C "$L" worktree add -q "$L/wt" fix-1
+  for d in "$L" "$L/notes" "$L/$D" "$L/wt"; do
+    denied "git push origin fix-1" "$d" || fail "an unreviewed push from $d must be refused"
+    GIT_TEST_ASSUME_DIFFERENT_OWNER=1 denied "git -c safe.directory=* push origin fix-1" "$d" || fail "a push from $d of another user must be refused"
+  done
+  hook "git push origin fix-1" "$L" | grep -q 'has no checkout' || fail "the refusal at $L must say that the folder has no checkout"
+  denied "git --git-dir=.git push origin fix-1" "$L" || fail "--git-dir=.git at $L must be refused"
+  mkdir -p "$L/$D/nf-reviews"; H="$(git -C "$L" rev-parse fix-1)"
+  echo "{\"sha\":\"$H\",\"code_review\":\"pass\",\"security_review\":\"pass\"}" > "$L/$D/nf-reviews/$H.json"
+  denied "git push origin fix-1" "$L" && fail "a reviewed commit passes from $L"
+done
+# what stays not gated: a checkout without .planning (also of another user, or from its .git folder), and no repo at all
+denied "git push origin main" "$N/.git" && fail "the .git folder of a repo without .planning is not gated"
+GIT_TEST_ASSUME_DIFFERENT_OWNER=1 denied "git -c safe.directory=* push origin main" "$N" && fail "another user's repo without .planning is not gated"
+denied "git push origin main" "$T" && fail "a folder without a repo is not gated"
 printf '#!/bin/sh\nkill -9 $$\n' > "$S/gh"; chmod +x "$S/gh"
 [ -z "$(PATH="$S:$PATH" hook "gh pr ready 5" "$N")" ] || fail "a gh that does not finish must not refuse a repo that is not gated"
 [ "$(PATH="$S:$PATH" hook "gh pr ready 5" | grep -c 'cannot read the head commit')" = 1 ] || fail "a gh that does not finish must refuse a gated repo"

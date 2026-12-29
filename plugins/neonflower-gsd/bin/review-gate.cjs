@@ -43,24 +43,35 @@ const exists = (c, ref) => git(c, 'show-ref', '--verify', '--quiet', ref) !== nu
 const gdTop = (gd) => (gd && path.basename(gd) === '.git' ? path.dirname(gd) : null);
 // inside the .git folder there is no toplevel: take the work tree of the common git dir
 const topOf = (c) => (c.gd ? gdTop(c.gd) : git(c, 'rev-parse', '--show-toplevel') || gdTop(git(c, 'rev-parse', '--path-format=absolute', '--git-common-dir')));
-// The folder that holds .git, read from the disk: git itself refuses to answer in a repo of another user.
+// Read from the disk, because git refuses to answer in some repos (safe.directory, safe.bareRepository): { top } = the folder
+// that holds .git, { bare } = inside a bare repo or another git dir, null = no repo.
 function repoAbove(dir) {
   if (!fs.existsSync(dir)) return null;
-  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
-    if (fs.existsSync(path.join(d, '.git'))) return d;
+  for (let d = fs.realpathSync(dir); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.git'))) return { top: d };
+    if (['objects', 'refs'].every((x) => fs.existsSync(path.join(d, x)))) return { bare: true };
     if (d === path.dirname(d)) return null;
   }
+}
+// The .git at top belongs to a repo without a checkout there (a .bare worktree layout), or nobody can tell.
+function noCheckout(c, top) {
+  const b = git(c, 'rev-parse', '--is-bare-repository');
+  if (b !== null) return b === 'true';
+  return run('git', ['config', '--file', path.join(top, '.git', 'config'), '--type=bool', 'core.bare'], '/') !== 'false';
 }
 function gated(c) {
   let top = topOf(c);
   if (!top && (c.gd || git(c, 'rev-parse', '--is-inside-git-dir') === 'true')) return true; // an unusual git dir: fail closed
-  if (!top) top = repoAbove(c.dir);
-  if (!top) return false;
+  if (!top) {
+    const r = repoAbove(c.dir);
+    if (!r || r.bare) return Boolean(r);
+    top = r.top;
+  }
   const cfg = path.join(top, '.planning', 'config.json');
   try {
     const j = JSON.parse(fs.readFileSync(cfg, 'utf8'));
     return !(j.neonflower && j.neonflower.review_gate === false) && j['neonflower.review_gate'] !== false;
-  } catch (e) { return e.code !== 'ENOENT' && e.code !== 'ENOTDIR'; } // only a missing file means not gated
+  } catch (e) { return (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') || noCheckout(c, top); } // only a file missing from a checkout means not gated
 }
 
 function base(c, override) {
@@ -494,8 +505,9 @@ function verdict(input) {
     if (!gated(it.c)) continue;
     if (it.deny) return it.deny;
     const sha = git(it.c, 'rev-parse', '--verify', '--quiet', `${it.rev}^{commit}`);
+    if (!sha && git(it.c, 'rev-parse', '--git-dir') === null) return 'Review gate: git does not answer for this repo (safe.directory or safe.bareRepository), so the gate cannot tell which commit this pushes. Push from a checkout that git accepts without -c safe.*.';
     if (!sha) return PLAIN(`cannot tell which commit '${it.rev}' is`);
-    if (!passes(it.c, sha)) return hint(sha);
+    if (!passes(it.c, sha)) return hint(sha) + (git(it.c, 'rev-parse', '--show-toplevel') ? '' : ' This folder has no checkout, so the gate cannot see whether the repo is gated: push from a worktree of the branch.');
   }
   return null;
 }
