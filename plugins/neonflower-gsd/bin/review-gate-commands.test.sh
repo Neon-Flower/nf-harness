@@ -40,6 +40,23 @@ no 'an alias of an alias' "git cc -m x && $P" "$M"
 no 'a shell alias that commits' "git save && $P" "$M"
 no 'commit, then gh pr create' 'git commit -m x && gh pr create --draft --title x' "$M"
 no 'switch, then gh pr ready' 'git switch fix-1 && gh pr ready' "$M"
+no 'a commit in $( ) with the word push in its message' "out=\$(git commit -m 'fix push' 2>&1); $P" "$M"
+no 'an alias of commit in $( )' "out=\$(git ci -m x); $P" "$M"
+no 'commit through a wrapper' "rtk git commit -m x && $P" "$M"
+no 'commit through xargs' "echo m | xargs git commit -m && $P" "$M"
+no 'commit in eval' "eval git commit -m x; $P" "$M"
+no 'commit in a function' "f() { git commit -m x; }; f; $P" "$M"
+no 'commit in bash -c in an if' "if true; then bash -c 'git commit -m x'; fi; $P" "$M"
+no 'git branch -f' "git branch -f fix-1 main && $P" "$M"
+no 'git fetch into a branch' "git fetch origin main:fix-1 && $P" "$M"
+no 'gh pr checkout, then push' 'gh pr checkout 5 && git push' "$M"
+no 'gh pr checkout, then gh pr ready' 'gh pr checkout 5 && gh pr ready' "$M"
+no 'a new worktree in the same command' "git worktree add -b n ../wt && cd ../wt && git commit -m x && git push origin n" "$M"
+no 'a push from a folder that does not exist yet' "git worktree add -b n ../wt && cd ../wt && git push origin n" 'does not exist yet'
+no 'a commit after a comment with an apostrophe' "# don't forget the lint${NL}git commit -m 'fix it'${NL}$P" "$M"
+ok 'files from a commit, then push' "git checkout main -- a.ts && $P"
+ok 'reading refs, then a PR' 'BASE=$(git symbolic-ref refs/remotes/origin/HEAD | sed s,.*/,,); gh pr create --base "$BASE" --title x'
+ok 'a comment with an apostrophe, then push' "# don't wait${NL}$P"
 ok 'push, then switch' "$P && git switch main"
 ok 'git status, add, fetch and an alias of status, then push' "git status; git st; git add -A; git fetch origin; $P"
 ok 'names that hold the words' "git log --grep commit; git merge-base main fix-1; git add merge.ts; $P"
@@ -69,6 +86,11 @@ no 'gh api with a heredoc body' "gh api repos/o/r/pulls --input - <<'EOF'${NL}{\
 no 'gh api in $( )' 'url=$(gh api repos/o/r/pulls -f title=x --jq .html_url)' 'cannot read'
 no 'gh api graphql createPullRequest' "gh api graphql -f query='mutation { createPullRequest(input: {title: \"x\"}) { clientMutationId } }'" "$A"
 no 'gh api graphql markPullRequestReadyForReview' "gh api graphql -f query='mutation(\$i: ID!) { markPullRequestReadyForReview(input: {pullRequestId: \$i}) { clientMutationId } }' -f i=PR_1" "$A"
+no 'the mutation in an if' "if gh api graphql -f query='mutation { markPullRequestReadyForReview(input: {}) { clientMutationId } }'; then echo ok; fi" 'cannot read'
+no 'the mutation through a wrapper' "rtk gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'" 'cannot read'
+no 'gh api pulls -f in an if' 'if gh api repos/o/r/pulls -f title=x; then echo ok; fi' 'cannot read'
+ok 'gh api: a list of PRs in a loop' 'for r in a b; do gh api -X GET repos/o/$r/pulls -f state=open; done'
+ok 'gh api: a list of PRs in an if' 'if gh api -X GET repos/o/r/pulls -f state=open; then echo ok; fi'
 ok 'gh pr list, view, checks, edit' 'gh pr list; gh pr view 5; gh pr checks 5; gh pr -R o/r view 5; gh pr edit 5 --title new'
 ok 'gh pr ready --undo' 'gh pr ready 5 --undo'
 ok 'gh pr list --search ready' 'gh pr list --search ready --state open'

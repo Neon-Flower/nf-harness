@@ -271,10 +271,10 @@ const PUSHY = /\bgit\b[\s\S]*\bpush\b|\bgh\b[\s\S]*\bpr\s+(?:-\S+\s+(?:[^\s-]\S*
 const API_WRITE = /(?:^|\s)(?:-[fF]|--(?:raw-)?field\b|--input\b|(?:-X|--method)[\s=]*["']?POST\b)/i;
 const API_PULLS = /\/pulls\/?(?![\w/-])/;
 const API_MUTATION = /\b(?:createPullRequest|markPullRequestReadyForReview)\b/;
+const API_GET = /(?:-X|--method)[\s=]*["']?GET\b/i;
 const pushy = (s) => PUSHY.test(s) || (/\bgh\b/.test(s) && (API_MUTATION.test(s) || (API_PULLS.test(s) && API_WRITE.test(s))));
 // git commands that move a branch or HEAD: a push after one of them in the same command sends a commit the gate never saw.
-const MOVES = new Set(['commit', 'merge', 'switch', 'checkout', 'reset', 'rebase', 'cherry-pick', 'revert', 'pull', 'am', 'update-ref', 'symbolic-ref']);
-const MOVE_WORD = new RegExp(`\\bgit\\b[^\\n]*\\b(?:${[...MOVES].join('|')})\\b`);
+const MOVES = new Set(['commit', 'merge', 'switch', 'checkout', 'reset', 'rebase', 'cherry-pick', 'revert', 'pull', 'am', 'update-ref']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 const DATA = new Set(['cat', 'tee', 'git', 'gh', 'head', 'tail', 'sed', 'awk', 'grep', 'wc', 'jq', 'read', 'mapfile', 'sort', 'uniq', 'diff', 'base64', 'printf', 'echo']);
 // Something that runs the text it is given: `… | bash`, or bash, source, . and eval in front of $( ), <( ) or a backtick.
@@ -405,7 +405,7 @@ function ghCall(t, i, raw = '') {
   const [noun, verb] = words;
   if (noun === 'pr' && /^(create|new|ready)$/.test(verb || '')) return { kind: verb === 'ready' ? 'ready' : 'create', args };
   const a = args.join(' ');
-  if (noun === 'api' && ((API_PULLS.test(a) && API_WRITE.test(a) && !/(?:-X|--method)[\s=]*GET\b/i.test(a)) || (/\bgraphql\b/.test(a) && API_MUTATION.test(raw)))) return { kind: 'api', args };
+  if (noun === 'api' && ((API_PULLS.test(a) && API_WRITE.test(a) && !API_GET.test(a)) || (/\bgraphql\b/.test(a) && API_MUTATION.test(raw)))) return { kind: 'api', args };
   return null;
 }
 function ghTarget(c, { kind, args: a }) {
@@ -450,14 +450,17 @@ function aliasPushes(c, sub, depth) {
 }
 
 // The git command that moves a branch behind sub (itself, or through aliases), else ''.
-function movesBranch(c, sub, depth) {
+function movesBranch(c, sub, args, depth) {
   for (let n = 0; n < 5 && sub; n++) {
+    if (sub === 'checkout' && args.includes('--')) return ''; // files only
     if (MOVES.has(sub)) return sub;
+    if (sub === 'branch') return args.some((x) => /^(-[a-zA-Z]*[fMC]|--force)$/.test(x)) ? sub : '';
+    if (sub === 'fetch') return args.filter((x) => !x.startsWith('-')).slice(1).some((x) => x.includes(':')) ? sub : ''; // <src>:<branch>
     if (sub === 'push' || GIT_BUILTIN.has(sub)) return '';
     const a = git(c, 'config', '--get', `alias.${sub}`);
     if (!a) return '';
     if (a.startsWith('!')) return analyze(a.slice(1), c.dir, depth + 1).moves;
-    sub = gitSub(['git', ...a.split(/\s+/)], 0, c).sub;
+    const g = gitSub(['git', ...a.split(/\s+/)], 0, c); sub = g.sub; args = [...(g.args || []), ...args];
   }
   return '';
 }
@@ -475,8 +478,11 @@ function analyze(text, cwd, depth = 0) {
   res.wrapper = h.wrapper;
   // A push inside a substitution is refused, whatever quotes stand around it (2026-12-24: echo "$(git push …)" passed as prose).
   for (const x of [...substitutions(h.text), ...substitutions(h.loose, true).map((y) => ({ text: y.text }))]) {
-    if (!pushy(x.text)) { if (x.at !== undefined && MOVE_WORD.test(x.text)) res.moves = res.moves || analyze(x.text, cwd, depth + 1).moves; continue; }
+    const p = pushy(x.text);
+    if (!p && (x.at === undefined || !/\bgit\b/.test(x.text))) continue;
     const r = analyze(x.text, cwd, depth + 1);
+    if (x.at !== undefined) res.moves = res.moves || r.moves;
+    if (!p) continue;
     if (r.items.length || r.direct || r.wrapper || (x.at !== undefined && RUNS_NEXT.test(h.text.slice(Math.max(0, x.at - 200), x.at)))) { res.wrapper = true; res.varDir = res.varDir || r.varDir; res.dirs.push(...r.dirs); }
   }
   // text piped into a shell is commands: echo "git push …" | bash
@@ -500,8 +506,9 @@ function analyze(text, cwd, depth = 0) {
 
   // raw pass: split at every separator and substitution; a push here that the parser misses is hidden
   for (const seg of s.split(/\$\(|`|&&|\|\||[;&|\n(){}]/)) {
-    if (!pushy(seg)) continue;
     const t = tokens(seg); const i = cmdStart(t, {}); const w = word(t, i);
+    if (!HARMLESS.has(w) && /\bgh\b.*\bapi\b.*\bgraphql\b/.test(seg) && API_MUTATION.test(text)) res.wrapper = true; // the query is quoted, so seg lost it
+    if (!pushy(seg) || (!PUSHY.test(seg) && API_GET.test(seg))) continue;
     if (w === 'git' && gitSub(t, i, { dir: '/' }).sub === 'push') res.direct++;
     else if (w === 'gh' && ghCall(t, i)) res.direct++;
     else if (!HARMLESS.has(w)) res.wrapper = true;
@@ -514,9 +521,11 @@ function analyze(text, cwd, depth = 0) {
   const send = (items) => res.items.push(...items.map((x) => (res.moves ? { ...x, deny: MOVED(res.moves) } : x)));
   for (const seg of s.split(/&&|\|\||[;&|\n]/)) {
     const t = tokens(seg); const env = {}; const i = cmdStart(t, env); const w = word(t, i);
-    // `then git commit`, `do git merge`: the push parser leaves these to the raw pass above, a move must be seen here
-    const m = tokens(seg.replace(/^[\s({!]*(?:(?:if|then|elif|else|while|until|do)\s+[\s({!]*)+/, '')); const mi = cmdStart(m, {});
-    if (word(m, mi) === 'git') { const g = gitSub(m, mi, { dir, gd }); res.moves = res.moves || (g.deny ? '' : movesBranch(g.c, g.sub, depth)); }
+    // behind a keyword or a wrapper too (then git commit, xargs git commit): the push parser leaves those to the raw pass above
+    const mi = w === 'git' || !HARMLESS.has(w) ? t.findIndex((x, k) => k >= i && path.basename(x) === 'git') : -1;
+    if (mi >= 0) { const g = gitSub(t, mi, { dir, gd }); res.moves = res.moves || (g.deny ? '' : movesBranch(g.c, g.sub, g.args, depth)); }
+    if (/(?:^|\s)gh\s+(?:pr\s+checkout|co)\b/.test(seg) && (w === 'gh' || !HARMLESS.has(w))) res.moves = res.moves || 'checkout';
+    const hid = /__INNER(\d+)__/.exec(seg); if (hid && !SHELLS.has(w) && w !== 'eval') res.moves = res.moves || analyze(inner[Number(hid[1])], dir, depth + 1).moves;
     if ((w === 'cd' || w === 'pushd') && t[i + 1] && t[i + 1] !== '-') { if (t[i + 1].includes('$')) res.varDir = true; dir = path.resolve(dir, home(t[i + 1])); res.dirs.push(dir); continue; }
     if (w === 'export') { for (const x of t.slice(i + 1)) if (x.startsWith('GIT_DIR=')) { if (x.includes('$')) res.varDir = true; gd = path.resolve(dir, home(x.slice(8))); } continue; }
     if ((env.GIT_DIR || '').includes('$')) res.varDir = true;
@@ -550,14 +559,21 @@ function verdict(input) {
   if (!/\b(git|gh)\b/.test(raw)) return null;
   const cwd = (input && input.cwd) || process.cwd();
   if (!fs.existsSync(cwd)) return null;
+  // an apostrophe in a comment line (# don't) pairs with a later quote and hides what is between: read the command without them too
+  return judge(raw, cwd) || (/^\s*#.*['"`]/m.test(raw) ? judge(raw.replace(/^\s*#.*$/gm, ''), cwd) : null);
+}
+function judge(raw, cwd) {
   const r = analyze(raw, cwd);
   if (r.varDir && (r.cmds > 0 || r.direct > 0 || r.wrapper)) return PLAIN('the folder is in a variable, so the gate cannot tell which repo this pushes');
   if ((r.wrapper || r.direct > r.cmds) && (r.dirs.some((d) => fs.existsSync(d) && gated({ dir: d })) || r.items.some((x) => gated(x.c)))) {
     return PLAIN('this command pushes or opens a PR in a way the gate cannot read (a wrapper, a subshell or a substitution)');
   }
   for (const it of r.items) {
-    if (!gated(it.c, it.rev)) continue;
+    // a folder that this command makes first (git worktree add): the folder the command starts in decides
+    const there = fs.existsSync(it.c.dir);
+    if (!(there ? gated(it.c, it.rev) : gated({ dir: cwd }))) continue;
     if (it.deny) return it.deny;
+    if (!there) return PLAIN(`the folder ${it.c.dir} does not exist yet`);
     const sha = git(it.c, 'rev-parse', '--verify', '--quiet', `${it.rev}^{commit}`);
     if (!sha && git(it.c, 'rev-parse', '--git-dir') === null) return 'Review gate: git does not answer for this repo (safe.directory or safe.bareRepository), so the gate cannot tell which commit this pushes. Push from a checkout that git accepts without -c safe.*.';
     if (!sha) return PLAIN(`cannot tell which commit '${it.rev}' is`);
