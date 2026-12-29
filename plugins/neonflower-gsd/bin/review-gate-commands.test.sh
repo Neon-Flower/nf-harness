@@ -54,6 +54,10 @@ no 'gh pr checkout, then gh pr ready' 'gh pr checkout 5 && gh pr ready' "$M"
 no 'a new worktree in the same command' "git worktree add -b n ../wt && cd ../wt && git commit -m x && git push origin n" "$M"
 no 'a push from a folder that does not exist yet' "git worktree add -b n ../wt && cd ../wt && git push origin n" 'does not exist yet'
 no 'a commit after a comment with an apostrophe' "# don't forget the lint${NL}git commit -m 'fix it'${NL}$P" "$M"
+no 'git symbolic-ref that sets HEAD' "git symbolic-ref HEAD refs/heads/other && $P" "$M"
+no 'git checkout with a last --' "git checkout other -- && $P" "$M"
+ok 'a comment that names a move, then push' "# git commit is already done${NL}$P"
+ok 'git fetch into origin/, then push' "git fetch origin main:refs/remotes/origin/main '+refs/heads/*:refs/remotes/origin/*' && $P"
 ok 'files from a commit, then push' "git checkout main -- a.ts && $P"
 ok 'reading refs, then a PR' 'BASE=$(git symbolic-ref refs/remotes/origin/HEAD | sed s,.*/,,); gh pr create --base "$BASE" --title x'
 ok 'a comment with an apostrophe, then push' "# don't wait${NL}$P"

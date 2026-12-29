@@ -452,10 +452,11 @@ function aliasPushes(c, sub, depth) {
 // The git command that moves a branch behind sub (itself, or through aliases), else ''.
 function movesBranch(c, sub, args, depth) {
   for (let n = 0; n < 5 && sub; n++) {
-    if (sub === 'checkout' && args.includes('--')) return ''; // files only
+    if (sub === 'checkout' && args.includes('--') && args[args.length - 1] !== '--') return ''; // files only
+    if (sub === 'symbolic-ref') return args.filter((x) => !x.startsWith('-')).length > 1 || args.some((x) => /^(-d|--delete)$/.test(x)) ? sub : ''; // else it reads
     if (MOVES.has(sub)) return sub;
     if (sub === 'branch') return args.some((x) => /^(-[a-zA-Z]*[fMC]|--force)$/.test(x)) ? sub : '';
-    if (sub === 'fetch') return args.filter((x) => !x.startsWith('-')).slice(1).some((x) => x.includes(':')) ? sub : ''; // <src>:<branch>
+    if (sub === 'fetch') return args.filter((x) => !x.startsWith('-')).slice(1).some((x) => /:(?!refs\/remotes\/)/.test(x)) ? sub : ''; // <src>:<branch>
     if (sub === 'push' || GIT_BUILTIN.has(sub)) return '';
     const a = git(c, 'config', '--get', `alias.${sub}`);
     if (!a) return '';
@@ -522,7 +523,7 @@ function analyze(text, cwd, depth = 0) {
   for (const seg of s.split(/&&|\|\||[;&|\n]/)) {
     const t = tokens(seg); const env = {}; const i = cmdStart(t, env); const w = word(t, i);
     // behind a keyword or a wrapper too (then git commit, xargs git commit): the push parser leaves those to the raw pass above
-    const mi = w === 'git' || !HARMLESS.has(w) ? t.findIndex((x, k) => k >= i && path.basename(x) === 'git') : -1;
+    const mi = w === 'git' || (!HARMLESS.has(w) && !/^\s*#/.test(seg)) ? t.findIndex((x, k) => k >= i && path.basename(x) === 'git') : -1;
     if (mi >= 0) { const g = gitSub(t, mi, { dir, gd }); res.moves = res.moves || (g.deny ? '' : movesBranch(g.c, g.sub, g.args, depth)); }
     if (/(?:^|\s)gh\s+(?:pr\s+checkout|co)\b/.test(seg) && (w === 'gh' || !HARMLESS.has(w))) res.moves = res.moves || 'checkout';
     const hid = /__INNER(\d+)__/.exec(seg); if (hid && !SHELLS.has(w) && w !== 'eval') res.moves = res.moves || analyze(inner[Number(hid[1])], dir, depth + 1).moves;
