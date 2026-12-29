@@ -2,9 +2,9 @@
 
 ## 0.22.6
 
-- Review gate: a push from a bare repo that git refuses to answer for (`safe.bareRepository`, or another user's repo) is refused with that reason, also when the push overrides it with its own `-c safe.*`. It counted as "not a gated repo".
-- Review gate: a push from the root of a worktree layout (a bare `.bare` behind a `.git` file, or a bare `.git`) needs a review record like any other. The root has no `.planning`, so it counted as not gated. In such a layout of a repo without the gate, push from the worktree of the branch.
-- UX gate: `--files` takes each name as it is. A leading or trailing space was cut off, so the gate looked at another file.
+- Review gate: a push from a bare repo that git refuses to answer for (`safe.bareRepository`, or another user's repo) is refused with that reason, also when the push overrides it with its own `-c safe.*`. It counted as "not a gated repo". An unknown git command there is refused too: it may be an alias that pushes. Another user's linked worktree or submodule is refused even without `.planning`, because the gate cannot tell.
+- Review gate: a push from the root of a worktree layout (a bare `.bare` behind a `.git` file, or a bare `.git`) needs a review record like any other. The root has no `.planning`, so it counted as not gated. When `config.json` is not on disk, the gate reads it from the commit (also for a clone without a checkout, and for `review_prompt_paths`). In such a layout of a repo without the gate, push from the worktree of the branch.
+- UX gate: `--files` takes each name as it is. A leading or trailing space was cut off, so a record or a UI file could be mistaken for another file. A padded line still counts as a UI file.
 
 ## 0.22.5
 

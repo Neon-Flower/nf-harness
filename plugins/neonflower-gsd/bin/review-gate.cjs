@@ -46,7 +46,7 @@ const topOf = (c) => (c.gd ? gdTop(c.gd) : git(c, 'rev-parse', '--show-toplevel'
 // Read from the disk, because git refuses to answer in some repos (safe.directory, safe.bareRepository): { top } = the folder
 // that holds .git, { bare } = inside a bare repo or another git dir, null = no repo.
 function repoAbove(dir) {
-  if (!fs.existsSync(dir)) return null;
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return null; // git cannot run there
   for (let d = fs.realpathSync(dir); ; d = path.dirname(d)) {
     if (fs.existsSync(path.join(d, '.git'))) return { top: d };
     if (['objects', 'refs'].every((x) => fs.existsSync(path.join(d, x)))) return { bare: true };
@@ -59,7 +59,14 @@ function noCheckout(c, top) {
   if (b !== null) return b === 'true';
   return run('git', ['config', '--file', path.join(top, '.git', 'config'), '--type=bool', 'core.bare'], '/') !== 'false';
 }
-function gated(c) {
+// The config.json in a commit, for a folder that does not hold it on disk; undefined = that commit has none.
+function commitConfig(c, rev) {
+  const id = git(c, 'rev-parse', '--verify', '--quiet', `${rev}:.planning/config.json`);
+  return id ? JSON.parse(git(c, 'cat-file', 'blob', id)) : undefined;
+}
+const gateOn = (j) => !(j.neonflower && j.neonflower.review_gate === false) && j['neonflower.review_gate'] !== false;
+// rev: the commit a push sends, when the command names one
+function gated(c, rev = 'HEAD') {
   let top = topOf(c);
   if (!top && (c.gd || git(c, 'rev-parse', '--is-inside-git-dir') === 'true')) return true; // an unusual git dir: fail closed
   if (!top) {
@@ -69,9 +76,10 @@ function gated(c) {
   }
   const cfg = path.join(top, '.planning', 'config.json');
   try {
-    const j = JSON.parse(fs.readFileSync(cfg, 'utf8'));
-    return !(j.neonflower && j.neonflower.review_gate === false) && j['neonflower.review_gate'] !== false;
-  } catch (e) { return (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') || noCheckout(c, top); } // only a file missing from a checkout means not gated
+    return gateOn(JSON.parse(fs.readFileSync(cfg, 'utf8')));
+  } catch (e) { if ((e.code !== 'ENOENT' && e.code !== 'ENOTDIR') || noCheckout(c, top)) return true; }
+  // not on disk: not gated only when the commits have none either (a clone or worktree without a checkout)
+  try { return [...new Set(['HEAD', rev])].some((r) => { const j = commitConfig(c, r); return j !== undefined && gateOn(j); }); } catch { return true; }
 }
 
 function base(c, override) {
@@ -119,7 +127,7 @@ function docsCheck(c, sha) {
 function docsTest(c, sha) {
   const until = Date.now() + CHECK_MS;
   const top = topOf(c) || c.dir;
-  let j = {}; try { j = JSON.parse(fs.readFileSync(path.join(top, '.planning', 'config.json'), 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; } // unreadable: its review_prompt_paths are unknown
+  let j = {}; try { j = JSON.parse(fs.readFileSync(path.join(top, '.planning', 'config.json'), 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; j = commitConfig(c, sha) || {}; } // unreadable: its review_prompt_paths are unknown
   let extra = (j.neonflower || {}).review_prompt_paths || j['neonflower.review_prompt_paths'] || [];
   if (typeof extra === 'string') extra = extra.split(',');
   extra = extra.map((x) => String(x).trim().replace(/^\.\//, '')).filter(Boolean);
@@ -402,11 +410,12 @@ const GIT_BUILTIN = new Set(['status', 'log', 'diff', 'add', 'commit', 'fetch', 
 
 // The pushes and PR commands the parser understands: items { c, rev } or { c, deny }, and how many such commands it saw.
 // Follows a git alias chain (at most 5 steps): true when it ends in push, or runs a shell command that calls git or gh.
+// Also true when git does not answer for the repo and has no such command: it may be an alias that only the push can see.
 function aliasPushes(c, sub, depth) {
   for (let n = 0; n < 5; n++) {
     if (!sub || sub === 'push' || GIT_BUILTIN.has(sub)) return sub === 'push';
     const a = git(c, 'config', '--get', `alias.${sub}`);
-    if (!a) return false;
+    if (!a) return git(c, 'rev-parse', '--git-dir') === null && !(run('git', ['--list-cmds=main,others'], '/') || '').split('\n').includes(sub);
     if (a.startsWith('!')) { const r = analyze(a.slice(1), c.dir, depth + 1); return r.items.length > 0 || r.wrapper || r.direct > 0 || r.varDir; }
     const g = gitSub(['git', ...a.split(/\s+/)], 0, c);
     if (g.deny) return true;
@@ -479,7 +488,7 @@ function analyze(text, cwd, depth = 0) {
       if (t.some((x, k) => k > i && x.includes('$') && (/^(-C|--git-dir)$/.test(t[k - 1]) || x.startsWith('--git-dir=')))) res.varDir = true;
       if (g.deny) { res.cmds++; res.items.push({ c: g.c, deny: g.deny }); continue; }
       if (g.sub === 'push') { res.cmds++; res.items.push(...pushTargets(g.c, g.args)); continue; }
-      if (aliasPushes(g.c, g.sub, depth)) { res.cmds++; res.items.push({ c: g.c, deny: PLAIN(`git ${g.sub} is an alias that pushes`) }); }
+      if (aliasPushes(g.c, g.sub, depth)) { res.cmds++; res.items.push({ c: g.c, deny: PLAIN(`git ${g.sub} is an alias that pushes, or one that the gate cannot read`) }); }
     } else if (w === 'gh' && t[i + 1] === 'pr' && /^(create|ready)$/.test(t[i + 2] || '')) {
       res.cmds++; res.items.push(...ghTarget(c, t, i));
     }
@@ -502,7 +511,7 @@ function verdict(input) {
     return PLAIN('this command pushes or opens a PR in a way the gate cannot read (a wrapper, a subshell or a substitution)');
   }
   for (const it of r.items) {
-    if (!gated(it.c)) continue;
+    if (!gated(it.c, it.rev)) continue;
     if (it.deny) return it.deny;
     const sha = git(it.c, 'rev-parse', '--verify', '--quiet', `${it.rev}^{commit}`);
     if (!sha && git(it.c, 'rev-parse', '--git-dir') === null) return 'Review gate: git does not answer for this repo (safe.directory or safe.bareRepository), so the gate cannot tell which commit this pushes. Push from a checkout that git accepts without -c safe.*.';
