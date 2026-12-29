@@ -53,7 +53,7 @@ function config(root) {
 }
 
 function changedFiles(root, base, filesArg) {
-  if (filesArg) return fs.readFileSync(filesArg, 'utf8').split('\n').map((s) => s.trim()).filter(Boolean);
+  if (filesArg) return fs.readFileSync(filesArg, 'utf8').split(/\r?\n/).filter(Boolean); // no trim: a space can belong to the name
   if (!base) {
     for (const ref of ['origin/HEAD', 'origin/main', 'origin/master']) {
       try { base = git(root, ['merge-base', 'HEAD', ref]); break; } catch { /* next */ }
@@ -224,11 +224,12 @@ function run({ root, base, filesArg, today, uiPaths, uxRules }) {
   const globs = list(cfg.ui_paths).map(globRe);
   if (!globs.length) return { code: 0, out: ['ux-gate: no neonflower.ui_paths in .planning/config.json, nothing to check.'] };
   const files = changedFiles(root, base, filesArg);
-  const ui = files.filter((f) => globs.some((g) => g.test(f)) && !RECORD.test(path.basename(f)));
+  const ui = files.filter((f) => globs.some((g) => g.test(f) || g.test(f.trim())) // trim: a padded line in a hand-made list
+    && !RECORD.test(path.basename(f)));
   const rulesPath = cfg.ux_rules || '';
   const approvers = list(cfg.approvers);
   const owner = ownerRe(approvers.length ? approvers : OWNER_DEFAULT);
-  const rulesChanged = !!rulesPath && files.includes(rulesPath);
+  const rulesChanged = !!rulesPath && files.some((f) => f.trim() === rulesPath);
   if (!ui.length && !rulesChanged) return { code: 0, out: [`ux-gate: no UI change in ${files.length} changed files.`] };
   const errs = [];
   let rules = new Set();
@@ -436,6 +437,12 @@ function selfTest() {
   w('files.txt', 'other/ui/x.tsx\n');
   r = run({ root: T, filesArg: path.join(T, 'files.txt'), today: '2026-11-23', uiPaths: '["other/ui/"]', uxRules: 'design/PATTERNS.md' });
   if (r.code !== 1 || !/no UX record/.test(r.out.join('\n'))) fail(`--ui-paths must override the config\n${r.out.join('\n')}`);
+  // A name in the list is taken as it is: a cut leading space made it another file (globs are trimmed, so ? stands for the space).
+  for (const [name, text, globs] of [['leading space', ' ui/x.tsx\n', '["?ui/"]'], ['trailing space', 'other/ui/x.tsx \n', '["other/ui/*.tsx?"]'], ['CRLF', 'other/ui/x.tsx\r\n', '["other/ui/*.tsx"]'], ['padded line', '  other/ui/x.tsx\t\n', '["other/ui/*.tsx"]']]) {
+    w('files.txt', text);
+    r = run({ root: T, filesArg: path.join(T, 'files.txt'), today: '2026-11-23', uiPaths: globs });
+    if (r.code !== 1 || !/no UX record/.test(r.out.join('\n'))) fail(`--files (${name}) must see the UI file\n${r.out.join('\n')}`);
+  }
   // A long file list (over node's 1 MiB default): the overdue check still runs.
   git(T, ['switch', '-q', 'main']); git(T, ['switch', '-q', '-c', 'long']);
   const LF = '.planning/quick/2-x/UX.md', NONE = '---\nscope: quick 2\nverdict: none\nreason: same render\n---\n';
