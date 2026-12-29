@@ -462,6 +462,8 @@ git -C "$R" update-ref refs/remotes/origin/main main; git -C "$R" switch -q docs
 
 N="$T/plain"; git init -q -b main "$N" && git -C "$N" commit -q --allow-empty -m init
 denied "git push origin main" "$N" && fail "a repo without .planning is not gated"
+git clone -q --bare "$N" "$N/bare.git"
+denied "git push origin main" "$N/bare.git" || fail "a bare repo is refused, also below a repo that is not gated"
 printf '#!/bin/sh\nkill -9 $$\n' > "$S/gh"; chmod +x "$S/gh"
 [ -z "$(PATH="$S:$PATH" hook "gh pr ready 5" "$N")" ] || fail "a gh that does not finish must not refuse a repo that is not gated"
 [ "$(PATH="$S:$PATH" hook "gh pr ready 5" | grep -c 'cannot read the head commit')" = 1 ] || fail "a gh that does not finish must refuse a gated repo"

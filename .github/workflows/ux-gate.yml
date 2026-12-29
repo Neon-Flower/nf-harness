@@ -64,7 +64,8 @@ jobs:
         run: |
           set -euo pipefail
           gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename | @json' > "$RUNNER_TEMP/files.json"
-          jq -r . "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/files.txt"
+          # one line per file: a line break in a name becomes a space
+          jq -r 'gsub("[\r\n]"; " ")' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/files.txt"
           # GitHub lists at most 3000 files of a PR: a cut list must not pass as "no UI change".
           got=$(jq -s length "$RUNNER_TEMP/files.json"); want=$(gh api "repos/$REPO/pulls/$PR" --jq .changed_files)
           if [ "$got" -lt "$want" ]; then echo "::error::ux-gate: GitHub listed $got of $want changed files. Split the PR."; exit 1; fi

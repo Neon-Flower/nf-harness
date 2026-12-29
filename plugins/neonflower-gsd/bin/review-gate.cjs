@@ -52,8 +52,10 @@ function repoAbove(dir) {
   }
 }
 function gated(c) {
-  const top = topOf(c) || (c.gd ? null : repoAbove(c.dir));
-  if (!top) return Boolean(c.gd) || git(c, 'rev-parse', '--is-inside-git-dir') === 'true'; // an unusual git dir: fail closed
+  let top = topOf(c);
+  if (!top && (c.gd || git(c, 'rev-parse', '--is-inside-git-dir') === 'true')) return true; // an unusual git dir: fail closed
+  if (!top) top = repoAbove(c.dir);
+  if (!top) return false;
   const cfg = path.join(top, '.planning', 'config.json');
   try {
     const j = JSON.parse(fs.readFileSync(cfg, 'utf8'));
