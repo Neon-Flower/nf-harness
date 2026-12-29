@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.22.7
+
+- The two `plan:post` gates (discovery says do not proceed, gap budget) work with GSD core 1.24.0 and 1.26.0. Since 1.25.0 GSD refuses a gate command that names the old phase folder placeholder, and `onError: skip` turned that error into a pass: both gates stopped blocking. They read `GSD_GATE_PHASE_DIR` now. GSD 1.24 does not set it, so there they read the folder from the arguments of the calling GSD process. The plugin and GSD core can be updated in any order.
+- Both gates block with a clear message when the phase folder was not passed or does not exist. They passed before.
+- `bin/plan-gates.test.sh` runs both gates on both GSD versions, each in its own trial HOME.
+
 ## 0.22.6
 
 - Review gate: a push from a bare repo that git refuses to answer for (`safe.bareRepository`, or another user's repo) is refused with that reason, also when the push overrides it with its own `-c safe.*`. It counted as "not a gated repo". An unknown git command there is refused too: it may be an alias that pushes. Another user's linked worktree or submodule is refused even without `.planning`, because the gate cannot tell.

@@ -72,6 +72,7 @@ Then run `/gsd-surface profile full` once to restage.
 ```bash
 node bin/render-dashboard.cjs --self-test
 bash bin/phase-repos.test.sh
+bash bin/plan-gates.test.sh   # both plan:post gates on GSD 1.24.0 and 1.26.0 (npm, about 1 min)
 bash bin/docs-gate.test.sh
 bash bin/review-gate.test.sh
 bash hooks/autoinstall.test.sh
@@ -93,7 +94,22 @@ UX gate rollout per app: ONE product PR that adds the rules file (`PATTERNS.md`)
 2. `gsd-tools loop render-hooks <point> --raw` for `discuss:pre`, `plan:pre`, `plan:post`, `verify:pre`, `verify:post`, `ship:pre` lists the neonflower entries.
 3. `grep -c render-hooks ~/.claude/gsd-core/workflows/{discuss-phase,plan-phase,verify-work,ship}.md` is above 0 for each file.
 4. Read the CHANGELOG entries for the verifier, verify-work and gap closure. If upstream now does part of the gap budget or browser UAT (issue open-gsd/gsd-core#3858), remove our text instead of fighting it.
-5. `gsd-tools effort sync --apply` (re-stamps the `effort:` lines from `~/.gsd/defaults.json`), `/gsd-surface profile full`, and `node bin/render-dashboard.cjs --self-test`.
+5. `/gsd-surface profile full` and `node bin/render-dashboard.cjs --self-test`.
+6. Put our `effort:` lines back: the update writes the GSD defaults (executor and verifier high, planner xhigh, plan-checker low). Before the update:
+
+   ```bash
+   B="$HOME/gsd-agents-before"; mkdir "$B" && cp -a ~/.claude/agents/gsd-*.md "$B/"
+   ```
+
+   After the update and step 5 (an agent without an `effort:` line before gets none):
+
+   ```bash
+   B="$HOME/gsd-agents-before"
+   for f in "$B"/gsd-*.md; do t="$HOME/.claude/agents/$(basename "$f")"; [ -f "$t" ] || continue
+     E="$(sed -n '2,/^---$/{/^effort:/p}' "$f")" awk 'NR==1{print;next} !d&&/^effort:/{next} !d&&/^---$/{if(ENVIRON["E"]!="")print ENVIRON["E"];d=1} {print}' "$t" > "$t.new" && mv "$t.new" "$t"
+   done
+   diff <(cd "$B" && grep -H '^effort:' gsd-*.md) <(cd ~/.claude/agents && grep -H '^effort:' gsd-*.md) && echo "effort lines are back"
+   ```
 
 ## Known limits
 

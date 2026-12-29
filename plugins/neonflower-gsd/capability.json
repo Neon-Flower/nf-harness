@@ -1,7 +1,7 @@
 {
   "id": "neonflower",
   "role": "feature",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "title": "Neon Flower PM layer",
   "description": "Gap budget (one fix round, then a decision card), phase dashboard, discovery before discuss, autonomous UAT, questions only on one-way doors.",
   "tier": "full",
@@ -256,7 +256,7 @@
       "check": {
         "predicate": {
           "kind": "command-exit-zero",
-          "command": "f=$(ls \"${PHASE_DIR}\"/*-DISCOVERY.md 2>/dev/null | head -1); [ -z \"$f\" ] && exit 0; grep -q '^proceed: no' \"$f\" && { echo 'neonflower discovery: DISCOVERY.md says do not proceed (skip/defer). Change the decision or remove the phase.'; exit 1; }; exit 0"
+          "command": "d=\"$GSD_GATE_PHASE_DIR\"; [ -n \"$d\" ] || d=$(ps -ww -o args= -p \"$PPID\" 2>/dev/null | sed -n 's/.* --phase-dir \\(.*\\) --phase-number .*/\\1/p'); [ -d \"$d\" ] || { echo \"neonflower plan gates: no phase folder ('$d'). GSD did not pass one, or it does not exist, so the discovery and gap checks cannot run. Check the phase folder; these gates are tested with GSD core 1.24.0 and 1.26.0.\"; exit 1; }; f=$(ls \"$d\"/*-DISCOVERY.md 2>/dev/null | head -1); [ -z \"$f\" ] && exit 0; grep -q '^proceed: no' \"$f\" && { echo 'neonflower discovery: DISCOVERY.md says do not proceed (skip/defer). Change the decision or remove the phase.'; exit 1; }; exit 0"
         }
       },
       "when": "neonflower.discovery",
@@ -268,7 +268,7 @@
       "check": {
         "predicate": {
           "kind": "command-exit-zero",
-          "command": "d=\"${PHASE_DIR}\"; ls \"$d\"/*-GAP-DECISION.md >/dev/null 2>&1 && exit 0; done_gap=0; new_gap=0; for p in \"$d\"/*-PLAN.md; do [ -f \"$p\" ] || continue; grep -q '^gap_closure: true' \"$p\" || continue; s=\"${p%-PLAN.md}-SUMMARY.md\"; if [ -f \"$s\" ]; then done_gap=1; else new_gap=1; fi; done; if [ \"$done_gap\" = 1 ] && [ \"$new_gap\" = 1 ]; then echo 'neonflower gap budget: a gap-closure round already ran in this phase. Decide first (ship with overrides / one more round / cut scope) and record it in <NN>-GAP-DECISION.md'; exit 1; fi; exit 0"
+          "command": "d=\"$GSD_GATE_PHASE_DIR\"; [ -n \"$d\" ] || d=$(ps -ww -o args= -p \"$PPID\" 2>/dev/null | sed -n 's/.* --phase-dir \\(.*\\) --phase-number .*/\\1/p'); [ -d \"$d\" ] || { echo \"neonflower plan gates: no phase folder ('$d'). GSD did not pass one, or it does not exist, so the discovery and gap checks cannot run. Check the phase folder; these gates are tested with GSD core 1.24.0 and 1.26.0.\"; exit 1; }; ls \"$d\"/*-GAP-DECISION.md >/dev/null 2>&1 && exit 0; done_gap=0; new_gap=0; for p in \"$d\"/*-PLAN.md; do [ -f \"$p\" ] || continue; grep -q '^gap_closure: true' \"$p\" || continue; s=\"${p%-PLAN.md}-SUMMARY.md\"; if [ -f \"$s\" ]; then done_gap=1; else new_gap=1; fi; done; if [ \"$done_gap\" = 1 ] && [ \"$new_gap\" = 1 ]; then echo 'neonflower gap budget: a gap-closure round already ran in this phase. Decide first (ship with overrides / one more round / cut scope) and record it in <NN>-GAP-DECISION.md'; exit 1; fi; exit 0"
         }
       },
       "when": "neonflower.gap_tripwire",
