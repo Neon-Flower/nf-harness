@@ -510,6 +510,14 @@ git clone -q --no-checkout "$R" "$T/nocheckout"
 denied "git push origin HEAD:x" "$T/nocheckout" && fail "a commit without a change against the base passes"
 git -C "$T/nocheckout" update-ref refs/heads/f origin/fix-1 2>/dev/null || git -C "$T/nocheckout" fetch -q origin fix-1:f
 denied "git push origin f" "$T/nocheckout" || fail "a clone without a checkout is gated by its commits"
+GIT_TEST_ASSUME_DIFFERENT_OWNER=1 denied "git -c safe.directory=* push origin f" "$T/nocheckout" || fail "another user's clone without a checkout must be refused"
+# a cd into a file fails and the push runs where it was; an unknown command elsewhere does not hide a push the gate cannot read
+git -C "$R" switch -q fix-1
+denied "cd src/app.ts; git push origin fix-1" || fail "a push after a cd into a file must be refused"
+denied "git -C $T zz; x() { git push origin fix-1; }; x" || fail "an unknown git command must not hide a push in a function"
+denied 'cd $DIR && git st' "$N" && fail "an unknown git command in a folder in a variable is not refused"
+denied 'git -C $DIR st' && fail "an unknown git command with -C \$DIR is not refused"
+git -C "$R" switch -q docs-1
 # what stays not gated: a repo without .planning (also from its .git folder, or a main checkout of another user), and no repo at all
 denied "git push origin main" "$N/.git" && fail "the .git folder of a repo without .planning is not gated"
 GIT_TEST_ASSUME_DIFFERENT_OWNER=1 denied "git -c safe.directory=* push origin main" "$N" && fail "another user's repo without .planning is not gated"

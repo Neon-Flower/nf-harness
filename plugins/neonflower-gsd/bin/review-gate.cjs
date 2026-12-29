@@ -46,7 +46,7 @@ const topOf = (c) => (c.gd ? gdTop(c.gd) : git(c, 'rev-parse', '--show-toplevel'
 // Read from the disk, because git refuses to answer in some repos (safe.directory, safe.bareRepository): { top } = the folder
 // that holds .git, { bare } = inside a bare repo or another git dir, null = no repo.
 function repoAbove(dir) {
-  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return null; // git cannot run there
+  if (!fs.existsSync(dir)) return null;
   for (let d = fs.realpathSync(dir); ; d = path.dirname(d)) {
     if (fs.existsSync(path.join(d, '.git'))) return { top: d };
     if (['objects', 'refs'].every((x) => fs.existsSync(path.join(d, x)))) return { bare: true };
@@ -57,7 +57,8 @@ function repoAbove(dir) {
 function noCheckout(c, top) {
   const b = git(c, 'rev-parse', '--is-bare-repository');
   if (b !== null) return b === 'true';
-  return run('git', ['config', '--file', path.join(top, '.git', 'config'), '--type=bool', 'core.bare'], '/') !== 'false';
+  return run('git', ['config', '--file', path.join(top, '.git', 'config'), '--type=bool', 'core.bare'], '/') !== 'false'
+    || !fs.existsSync(path.join(top, '.git', 'index')); // no index: nothing was checked out
 }
 // The config.json in a commit, for a folder that does not hold it on disk; undefined = that commit has none.
 function commitConfig(c, rev) {
@@ -410,12 +411,12 @@ const GIT_BUILTIN = new Set(['status', 'log', 'diff', 'add', 'commit', 'fetch', 
 
 // The pushes and PR commands the parser understands: items { c, rev } or { c, deny }, and how many such commands it saw.
 // Follows a git alias chain (at most 5 steps): true when it ends in push, or runs a shell command that calls git or gh.
-// Also true when git does not answer for the repo and has no such command: it may be an alias that only the push can see.
+// 'maybe' when there is a repo that git does not answer for, and git has no such command: an alias that only the push can see.
 function aliasPushes(c, sub, depth) {
   for (let n = 0; n < 5; n++) {
     if (!sub || sub === 'push' || GIT_BUILTIN.has(sub)) return sub === 'push';
     const a = git(c, 'config', '--get', `alias.${sub}`);
-    if (!a) return git(c, 'rev-parse', '--git-dir') === null && !(run('git', ['--list-cmds=main,others'], '/') || '').split('\n').includes(sub);
+    if (!a) return git(c, 'rev-parse', '--git-dir') === null && repoAbove(c.dir) && fs.statSync(c.dir).isDirectory() && !(run('git', ['--list-cmds=main,others'], '/') || '').split('\n').includes(sub) && 'maybe';
     if (a.startsWith('!')) { const r = analyze(a.slice(1), c.dir, depth + 1); return r.items.length > 0 || r.wrapper || r.direct > 0 || r.varDir; }
     const g = gitSub(['git', ...a.split(/\s+/)], 0, c);
     if (g.deny) return true;
@@ -488,7 +489,8 @@ function analyze(text, cwd, depth = 0) {
       if (t.some((x, k) => k > i && x.includes('$') && (/^(-C|--git-dir)$/.test(t[k - 1]) || x.startsWith('--git-dir=')))) res.varDir = true;
       if (g.deny) { res.cmds++; res.items.push({ c: g.c, deny: g.deny }); continue; }
       if (g.sub === 'push') { res.cmds++; res.items.push(...pushTargets(g.c, g.args)); continue; }
-      if (aliasPushes(g.c, g.sub, depth)) { res.cmds++; res.items.push({ c: g.c, deny: PLAIN(`git ${g.sub} is an alias that pushes, or one that the gate cannot read`) }); }
+      const al = aliasPushes(g.c, g.sub, depth);
+      if (al) { if (al !== 'maybe') res.cmds++; res.items.push({ c: g.c, deny: PLAIN(`git ${g.sub} is an alias that pushes, or one that the gate cannot read`) }); }
     } else if (w === 'gh' && t[i + 1] === 'pr' && /^(create|ready)$/.test(t[i + 2] || '')) {
       res.cmds++; res.items.push(...ghTarget(c, t, i));
     }
