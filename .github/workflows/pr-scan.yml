@@ -28,7 +28,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      deps: ${{ steps.list.outputs.deps }}
+      deps: ${{ steps.list.outputs.deps == 'true' || steps.includes.outputs.deps == 'true' }}
     steps:
       - id: list
         env:
@@ -41,21 +41,49 @@ jobs:
           # GitHub lists at most 3000 files of a PR: files missing from the list would never be scanned.
           got=$(jq -s length "$RUNNER_TEMP/all.json"); want=$(gh api "repos/$REPO/pulls/$PR" --jq .changed_files)
           if [ "$got" -lt "$want" ]; then echo "::error::pr-scan: GitHub listed $got of $want changed files. Split the PR."; exit 1; fi
+          # The steps below read one name per line.
+          if jq -se 'any(.[] | select(.status != "removed"); .filename | test("[\n\r]"))' "$RUNNER_TEMP/all.json" > /dev/null; then echo "::error::pr-scan: a changed file has a line break in its name. Rename it."; exit 1; fi
           changed="$RUNNER_TEMP/changed.txt"
           jq -r 'select(.status != "removed") | .filename' "$RUNNER_TEMP/all.json" > "$changed"
-          # Manifests and lockfiles osv-scanner reads. No change here = no new vulns to find.
-          deps_re='(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|uv\.lock|poetry\.lock|pyproject\.toml|Pipfile\.lock|requirements[^/]*\.txt|go\.(mod|sum)|Cargo\.lock|Gemfile\.lock|composer\.lock|pom\.xml|[^/]*\.gradle(\.kts)?|gradle\.lockfile)$'
+          # The file names osv-scanner 2.8.0 reads (check the list when the version is raised). A requirements file is often
+          # a .txt or .in file; the step "included requirements files" finds the other names.
+          # package.json, pyproject.toml, *.gradle and go.sum are not read, but a change there often belongs to one.
+          deps_re='(^|/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock' # JavaScript
+          deps_re+='|uv\.lock|poetry\.lock|pdm\.lock|pylock(\.[^/]*)?\.toml|pyproject\.toml|Pipfile\.lock|[^/]*\.(txt|in)' # Python
+          deps_re+='|go\.(mod|sum)|Cargo\.lock|Gemfile\.lock|gems\.locked|composer\.lock|pubspec\.lock|package_config\.json' # Go, Rust, Ruby, PHP, Dart
+          deps_re+='|pom\.xml|[^/]*\.pom|[^/]*\.gradle(\.kts)?|(buildscript-)?gradle\.lockfile|gradle/verification-metadata\.xml' # Java
+          deps_re+='|[^/]*\.(cs|vb|fs)proj|[^/]*\.deps\.json|Directory\.(Packages|Build)\.props|packages\.config|packages\.lock\.json' # .NET
+          deps_re+='|conan\.lock|mix\.lock|renv\.lock|Package\.resolved|cabal\.project\.freeze|stack\.yaml\.lock' # C, Elixir, R, Swift, Haskell
+          deps_re+='|[^/]*\.[Ss][Pp][Dd][Xx](\.[^/]*)?|([^/]*\.[Cc][Dd][Xx]|[Bb][Oo][Mm])\.([Jj][Ss][Oo][Nn]|[Xx][Mm][Ll])' # SBOM
+          deps_re+='|(3rdparty|deps?|third[-_]?party|libs|externals?|vendor(ed)?)/.+\.(c|cc|cpp|h|hh|hpp)' # C and C++ libraries in the repo
+          deps_re+='|osv-scanner-custom\.json|osv-scanner\.toml)$' # the scanner's own files
           {
             echo "files=$(jq -sc 'map(select(.status != "removed") | .filename)' "$RUNNER_TEMP/all.json")"
             echo "python=$(grep -cE '\.py$' "$changed" || true)"
             echo "workflows=$(grep -E '^\.github/workflows/[^/]+\.ya?ml$' "$changed" | tr '\n' ' ' || true)"
-            if grep -qE "$deps_re" "$changed"; then echo "deps=true"; else echo "deps=false"; fi
+            if grep -iE "$deps_re" "$changed" > "$RUNNER_TEMP/deps.txt"; then echo "deps=true"; else echo "deps=false"; fi
           } >> "$GITHUB_OUTPUT"
+          # C and C++ files, and text files without "requirements" in the name, are no manifests (a text file can be an included one).
+          other='\.(c|cc|cpp|h|hh|hpp)$|(^|/)(?![^/]*requirements)[^/]*\.(txt|in)$'
+          grep -iP "$other" "$RUNNER_TEMP/deps.txt" > "$RUNNER_TEMP/other.txt" || true
+          # osv-scanner knows a manifest only by the name as it is written above, "requirements" in lower case.
+          { grep -viP "$other" "$RUNNER_TEMP/deps.txt" | grep -vE "${deps_re/'[^/]*\.(txt|in)'/'[^/]*requirements[^/]*\.(txt|in)'}" || true; } > "$RUNNER_TEMP/case.txt"
 
       - if: steps.list.outputs.files != '[]'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: included requirements files
+        id: includes
+        if: steps.list.outputs.files != '[]'
+        run: |
+          set -euo pipefail
+          { git grep -haE '^[[:space:]]*(-r|-c|--requirement|--constraint)' || true; } \
+            | sed -E -e 's/^[[:space:]]*(-r|-c|--requirement|--constraint)[[:space:]=]*//' -e 't start' -e ':start' -e 's/^"([^"]*)".*/\1/' -e 't name' \
+              -e "s/^'([^']*)'.*/\1/" -e 't name' -e 's/[[:space:]].*//' -e ':name' -e 's|.*/||' | sort -u > "$RUNNER_TEMP/includes.txt"
+          awk -F/ 'NR == FNR { if ($0 != "") inc[$0]; next } $NF in inc' "$RUNNER_TEMP/includes.txt" "$RUNNER_TEMP/changed.txt" > "$RUNNER_TEMP/more.txt"
+          if [ -s "$RUNNER_TEMP/more.txt" ]; then cat "$RUNNER_TEMP/more.txt" >> "$RUNNER_TEMP/deps.txt"; echo "deps=true" >> "$GITHUB_OUTPUT"; fi
 
       # The gitleaks ACTION needs a paid license for org repos; the MIT binary does not.
       - name: Install gitleaks (checksum verified)
@@ -103,6 +131,44 @@ jobs:
           cd "$scan" && gitleaks dir . --redact --no-banner --config "$settings/.gitleaks.toml" --gitleaks-ignore-path "$settings"
 
       # The next scanners run even when an earlier one fails, so one run shows every finding.
+      - name: Install osv-scanner (checksum verified)
+        if: ${{ !cancelled() && (steps.list.outputs.deps == 'true' || steps.includes.outputs.deps == 'true') }}
+        env:
+          OSV_VERSION: 2.8.0 # the version of the dependencies job
+        run: |
+          set -euo pipefail
+          workdir="$(mktemp -d)"; cd "$workdir"
+          base="https://github.com/google/osv-scanner/releases/download/v${OSV_VERSION}"
+          curl -sSfL "$base/osv-scanner_linux_amd64" -o osv-scanner_linux_amd64
+          curl -sSfL "$base/osv-scanner_SHA256SUMS" -o checksums.txt
+          grep " osv-scanner_linux_amd64\$" checksums.txt | sha256sum -c -
+          sudo install -m 0755 osv-scanner_linux_amd64 /usr/local/bin/osv-scanner
+      # Each changed dependency file is a real file, and osv-scanner reads it. Offline: only the reading, no question to the database.
+      - name: dependency files can be read
+        if: ${{ !cancelled() && (steps.list.outputs.deps == 'true' || steps.includes.outputs.deps == 'true') }}
+        run: |
+          bad=0; log="$RUNNER_TEMP/osv.log"
+          no() { printf '::error::pr-scan: %s: %q\n' "$1" "$f"; bad=1; }
+          osv-scanner --offline --config=/dev/null --no-ignore --allow-no-lockfiles -r ./ > "$log" 2>&1 || true # its result is the log
+          grep -q '^End status: ' "$log" || { echo '::error::pr-scan: osv-scanner did not finish'; tail -n 5 "$log" | tr ':' ' '; exit 1; }
+          while IFS= read -r f; do
+            if grep -qxF -- "$f" "$RUNNER_TEMP/other.txt" && ! grep -qxF -- "$f" "$RUNNER_TEMP/more.txt"; then continue; fi
+            if [ -L "$f" ]; then no 'a dependency file must not be a link'; continue; fi
+            [ -f "$f" ] || continue
+            if grep -qxF -- "$f" "$RUNNER_TEMP/case.txt"; then no 'osv-scanner reads this dependency file only with the usual upper and lower case in its name'; fi
+            if grep -qF -- "${PWD#/}/$f: " "$log"; then no 'osv-scanner cannot read the dependency file'; fi
+            shopt -s nocasematch
+            case "$f" in
+              *.c|*.cc|*.cpp|*.h|*.hh|*.hpp|*proj|*.props|*.config|*.xml|*.pom|*.gradle|*.kts) ;;
+              *) mark="$(head -c 3 -- "$f" | od -An -tx1 | tr -d ' ')"
+                 if [[ "$mark" = fffe* || "$mark" = feff* ]]; then no 'save the dependency file as UTF-8'
+                 elif [ "$mark" = efbbbf ] && { [[ "$f" != *.txt && "$f" != *.in ]] || grep -qE '[[:alnum:]_.-](\[[^]]*\])?[[:space:]]*[=<>~!]==?[[:space:]]*[[:alnum:]]' -- "$f"; }; then
+                   no 'save the dependency file without a byte order mark'; fi;;
+            esac
+            shopt -u nocasematch
+          done < "$RUNNER_TEMP/deps.txt"
+          exit $bad
+
       - name: workflows (zizmor, changed files)
         if: ${{ !cancelled() && steps.list.outputs.workflows != '' }}
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
@@ -137,3 +203,12 @@ jobs:
     uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
     with:
       upload-sarif: false
+      matrix-property: ${{ github.run_id }}- # start of the names of the result files
+      # Both runs use the default settings and no .gitignore. A repo without dependency files passes. Only the difference is reported.
+      # osv-scanner.toml (exceptions, ScanGoModVersion, GoVersionOverride) counts in the weekly scan only.
+      scan-args: |-
+        --config=/dev/null
+        --no-ignore
+        --allow-no-lockfiles
+        -r
+        ./

@@ -25,6 +25,11 @@ jobs:
     with:
       upload-sarif: false
       fail-on-vuln: false
+      # Every file counts, also one that .gitignore names.
+      scan-args: |-
+        --no-ignore
+        -r
+        ./
 
   history-secrets:
     name: secrets in git history (trufflehog, verified only)
@@ -113,6 +118,49 @@ jobs:
           # Findings do not fail this step, but a zizmor that did not run must not look like zero findings.
           jq -es 'length == 1 and (.[0] | type == "array")' zizmor.json > /dev/null
           echo "### zizmor: $(jq length zizmor.json) finding(s)" >> "$GITHUB_STEP_SUMMARY"
+      # The job summary lists the exceptions of osv-scanner.toml that are in use.
+      - name: osv-scanner exceptions
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import datetime, subprocess, tomllib
+
+          def low(v):  # the scanner reads the keys in any case
+              if isinstance(v, dict): return {k.lower(): low(x) for k, x in v.items()}
+              return v
+
+          def tables(name):
+              return [low(e) for k, v in conf.items() if k.lower() == name for e in v]
+
+          def cell(v):
+              return " ".join(str(v).split()).replace("&", "&amp;").replace("<", "&lt;").replace("|", "&#124;").replace("[", "&#91;")
+
+          def end(e):  # as the scanner: the zero date is no date, a date ends at 0:00 UTC
+              for v in (e.get("effectiveuntil"), e.get("ignoreuntil")):
+                  if isinstance(v, datetime.date) and v.year > 1:
+                      t = v if isinstance(v, datetime.datetime) else datetime.datetime(v.year, v.month, v.day)
+                      return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
+
+          now, rows = datetime.datetime.now(datetime.timezone.utc), []
+          files = subprocess.run(["git", "ls-files", "-z", ":(glob)**/osv-scanner.toml"], check=True, capture_output=True, text=True).stdout
+          for f in filter(None, files.split("\0")):
+              try:
+                  with open(f, encoding="utf-8-sig") as fh: conf = tomllib.loads(fh.read())
+              except ValueError as e: raise SystemExit(f"cannot read {f!r} as TOML 1.0: {e}".replace("[", "("))
+              entries = [(e.get("id", "?"), e) for e in tables("ignoredvulns")]
+              for e in tables("packageoverrides"):
+                  if e.get("ignore") or e.get("vulnerability", {}).get("ignore"):
+                      entries.append((" ".join(["package", *(str(e[k]) for k in ("ecosystem", "name", "version", "group") if e.get(k))]), e))
+              for what, e in entries:
+                  until = end(e)
+                  if not until or until > now:
+                      rows.append((what, until.date().isoformat() if until else "no end date", e.get("reason") or "no reason", f))
+          print(f"### osv-scanner: {len(rows)} exception(s) in use")
+          if rows:
+              print("\n| Exception | Until | Reason | File |\n|---|---|---|---|")
+              for r in rows: print("| " + " | ".join(map(cell, r)) + " |")
+          PY
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
