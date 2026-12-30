@@ -286,7 +286,9 @@ function npmCommits(t, i) {
   return a.slice(v + 1).some((x) => !x.startsWith('-') || /^--(new-version|major|minor|patch|pre)/.test(x));
 }
 // em-run-step hands its text to a lane as an instruction and never runs it (2026-12-29: "push a tag" in that text was refused).
-const EM_STEP = /(^|\/)em-run-step\.cjs$/;
+// Only when the whole command is this one call: plain words and quotes without escapes or substitutions, no separator, no heredoc.
+const DQ = String.raw`"(?:[^"\\${'`'}$]|\$(?=\w)|\$\{\w+\})*"`, WORD = String.raw`(?:[\w@%+=:,./~-]|\$(?=\w)|\$\{\w+\}|'[^']*'|${DQ})+`;
+const EM_CALL = new RegExp(String.raw`^\s*(?:[A-Za-z_]\w*=(?:${WORD})?[ \t]+)*node[ \t]+(?=["']?(?!-)(?:\S*\/)?em-run-step\.cjs["']?[ \t])${WORD}(?:[ \t]+${WORD})*\s*$`);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 const DATA = new Set(['cat', 'tee', 'git', 'gh', 'head', 'tail', 'sed', 'awk', 'grep', 'wc', 'jq', 'read', 'mapfile', 'sort', 'uniq', 'diff', 'base64', 'printf', 'echo']);
 // Something that runs the text it is given: `… | bash`, or bash, source, . and eval in front of $( ), <( ) or a backtick.
@@ -486,6 +488,7 @@ const unq = (q) => (q[0] === '"' ? q.slice(1, -1).replace(/\\(["\\$`])/g, '$1') 
 // how many the raw text holds, whether a wrapper hides one, and every folder it visits.
 function analyze(text, cwd, depth = 0) {
   const res = { items: [], cmds: 0, direct: 0, wrapper: false, varDir: false, moves: '', dirs: [cwd] };
+  if (EM_CALL.test(text)) return res;
   if (depth > 3) { res.wrapper = pushy(text); return res; }
   const h = heredocs(text);
   res.wrapper = h.wrapper;
@@ -513,12 +516,7 @@ function analyze(text, cwd, depth = 0) {
   for (const m of pre.matchAll(/"(?:[^"\\]|\\.)*"|'[^']*'/g)) {
     if (!pushy(m[0])) continue;
     const t = tokens(unquote(pre.slice(0, m.index)).split(/&&|\|\||[;&|\n(]/).pop());
-    const i = cmdStart(t, {}), w = word(t, i);
-    // Anything before it that can pair the quotes wrongly (escapes, comments, $'…', substitutions, ${x:-…}): then this "text"
-    // may be real commands, so no exemption. A plain ${NAME} is fine.
-    const before = pre.slice(0, m.index);
-    const data = w === 'node' && EM_STEP.test(t[i + 1] || '') && !/[\\`]|\$['(]|\$\{(?!\w+\})/.test(before) && !unquote(before).includes('#');
-    if (!HARMLESS.has(w) && !data) res.wrapper = true;
+    if (!HARMLESS.has(word(t, cmdStart(t, {})))) res.wrapper = true;
   }
   let s = unquote(pre);
 
