@@ -74,21 +74,33 @@ jobs:
           sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
 
       # Copy the changed files (same relative paths, so .gitleaks.toml path
-      # allowlists still match) and scan only that copy.
+      # allowlists still match) and scan only that copy. The gitleaks settings come
+      # from the default branch, never from the PR. A new allowlist entry works after
+      # its own PR is merged. Use [extend] useDefault there; extend.path is not supported.
       - name: secrets (gitleaks, changed files)
         if: steps.list.outputs.files != '[]'
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           FILES: ${{ steps.list.outputs.files }}
         run: |
           set -euo pipefail
+          settings="$(mktemp -d)"
+          for f in .gitleaks.toml .gitleaksignore; do
+            if gh api -X GET -H 'Accept: application/vnd.github.raw+json' "repos/$REPO/contents/$f" -f ref="$DEFAULT_BRANCH" > "$settings/$f" 2> "$settings/err"; then continue; fi
+            rm "$settings/$f" # the body of the error
+            if ! grep -q 'HTTP 404' "$settings/err"; then cat "$settings/err"; echo "::error::pr-scan: cannot read $f of $DEFAULT_BRANCH"; exit 1; fi
+          done
+          if [ ! -f "$settings/.gitleaks.toml" ]; then printf '[extend]\nuseDefault = true\n' > "$settings/.gitleaks.toml"; fi
           scan="$(mktemp -d)"
           # NUL between the names: a line break in a name must not hide the file from the scan
           jq -j '.[] | . + "\u0000"' <<< "$FILES" | while IFS= read -r -d '' f; do
-            if [ -f "$f" ]; then install -D -m 0644 "$f" "$scan/$f"; fi
+            if [ -f "$f" ]; then install -D -m 0644 -- "$f" "$scan/$f"; fi
           done
-          args=(dir . --redact --no-banner)
-          if [ -f .gitleaks.toml ]; then args+=(--config "$PWD/.gitleaks.toml"); fi
-          cd "$scan" && gitleaks "${args[@]}"
+          # gitleaks also reads a .gitleaksignore in the folder it scans: that one is the PR's
+          if [ -f "$scan/.gitleaksignore" ]; then mv "$scan/.gitleaksignore" "$(mktemp -d -p "$scan")/ignore"; fi # a new folder: it replaces no file of the PR
+          cd "$scan" && gitleaks dir . --redact --no-banner --config "$settings/.gitleaks.toml" --gitleaks-ignore-path "$settings"
 
       # The next scanners run even when an earlier one fails, so one run shows every finding.
       - name: workflows (zizmor, changed files)
