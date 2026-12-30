@@ -440,6 +440,109 @@ ok 'a quoted heredoc written to a file' "cat > /dev/null <<'EOF'${NL}\$($P)${NL}
 ok 'a harmless substitution' 'echo "$(git log --oneline | grep push)"'
 ok 'a search for the words' "echo \"\$(grep -c '$P' log)\""
 ok 'a pipe into a script name' "echo x | sh.py; echo '$P'"
+# a line that ends in > or < does not take the first word of the next line
+for e in "echo '==>'" "echo '<--' '<'" 'true # ok >'; do
+  denied "$e${NL}git commit -m x${NL}git push origin rev-1" || fail "a commit after '$e', then a push, must be refused"
+  no "a push after '$e'" "$e${NL}$P"
+  ok "a reviewed push after '$e'" "$e${NL}git push origin rev-1"
+done
+for e in $'\f' $'\v' $'\u00a0'; do no 'a push behind a target with an odd space' "git >${e}f push origin fix-1"; done
+ok 'a reviewed push with redirections' "git push origin rev-1 > /dev/null 2>&1 < /dev/null"
+# a call right after a written line break or tab in a program text is a call: \b sees one word there ("ngit")
+for q in "$P" 'gh pr create --draft' 'gh pr ready'; do for e in '\n' '\t' '\r\n'; do
+  no "python -c runs $e$q" "python3 -c \"import subprocess; subprocess.run('cd x$e$q', shell=True)\""
+  no "a python block runs $e$q" "python3 - <<'EOF'${NL}import os; os.system('cd x$e$q')${NL}EOF"
+  no "printf into bash with $e$q" "printf 'cd x$e$q' | bash"
+  no "bash -c with $e$q" "bash -c \$'cd x$e$q'"
+  ok "text with $e$q into a file" "printf 'a$e$q' > a.md"
+  ok "a python block that writes $e$q" "python3 - <<'EOF'${NL}open('t.sh','w').write('a$e$q')${NL}EOF${NL}bash -n t.sh"
+  ok "a commit message with $e$q" "git commit -m 'a$e$q'"
+  ok "a search for $e$q" "grep -c 'a$e$q' log"
+done; done
+ok 'a word that only ends in git' "python3 -c \"print('digit push, legit push, a\\\\nlegit push')\""
+# text that is only written into a file is no push; when the same command also runs that file, it is refused
+W="python3 - <<'EOF'${NL}import re${NL}s = open('t.sh').read()${NL}open('t.sh', 'w').write(s + 'run 2 \"$P\"\\n')${NL}EOF"
+C="cat > d/t.sh <<'EOF'${NL}$P${NL}EOF"
+ok 'a python body that only writes text' "$W"
+ok 'the same with a folder in a variable' "T=/x; cd \$T/pg && $W"
+ok 'text that names import and os.system' "python3 - <<'EOF'${NL}open('t.py','w').write('''import os; os.system(\"$P\")''')${NL}EOF"
+# text for git's own files is not only text
+for f in .git/config .git/hooks/pre-commit /x/.git/config repo.git/config .githooks/pre-commit '~/.gitconfig' /etc/gitconfig '~/.config/git/config'; do
+  no "a python block that names $f" "python3 - <<'EOF'${NL}open('$f','a').write('$P')${NL}EOF${NL}git diff"
+done
+no 'a python block that joins the path' "python3 - <<'EOF'${NL}from pathlib import Path${NL}(Path('.git') / 'config').write_text('$P')${NL}EOF"
+no 'a python block in the .git folder' "cd .git && python3 - <<'EOF'${NL}open('config','a').write('$P')${NL}EOF"
+for f in .gitignore .github/workflows/a.yml .gitattributes docs/a.md; do ok "a python block that writes $f" "python3 - <<'EOF'${NL}open('$f','a').write('$P')${NL}EOF${NL}git diff"; done
+# git stash push sends nothing
+S='git -C ~/x stash push -m "old" a.json'
+ok 'a python block that writes a page about git stash push' "python3 -I - <<'EOF'${NL}import json, os${NL}json.dump({'steps': ['Run: $S']}, open('a.tmp', 'w')); os.rename('a.tmp', 'a.json')${NL}EOF"
+no 'git stash push and then a push in a program' "python3 - <<'EOF'${NL}import os; os.system('git stash push -m x; $P')${NL}EOF"
+no 'a push in a folder that is named stash' "python3 - <<'EOF'${NL}import os; os.system('git -C stash push origin fix-1')${NL}EOF"
+ok 'commands that only read after it' "$W${NL}bash -n t.sh && git diff --stat | cat; shellcheck t.sh"
+ok 'cat, then harmless commands' "$C${NL}bash -n d/t.sh; bash post.sh d/t.sh; bash other.sh \"\$X\" | tee \"\$LOG\"; cat d/t.sh | xargs echo; bash -c 'wc -l d/t.sh'"
+ok 'a commit message, then a script with a log' "git commit -F - <<'EOF'${NL}fix: $P${NL}EOF${NL}bash run.sh > \"\$LOG\" 2>&1"
+ok 'a page, then a tool that reads it' "cat > a.md <<'EOF'${NL}$P${NL}EOF${NL}npx prettier --write a.md; bash \"\$B\""
+ok 'cat into a file, another script after it' "$C${NL}bash other.test.sh"
+ok 'the written file is only read' "$C${NL}grep -c push d/t.sh; shellcheck d/t.sh; git add d/t.sh"
+for r in 'bash t.sh' 'bash -x d/t.sh' 'sh ./t.sh' '. ./t.sh' 'source t.sh' 'chmod +x t.sh; ./t.sh' 'timeout 60 bash t.sh' 'cat t.sh | bash' 'bash < t.sh' 'cp t.sh u.sh; bash u.sh' 'bash "$F"' 'bash *.sh' 'bash -c "cd d; ./t.sh"' 'echo t.sh | xargs bash' '(cd d && bash t.sh)' 'x=$(bash t.sh)' 'bash "t.sh"' 'if true; then bash t.sh; fi' 'python3 t.sh' 'find . -name t.sh -exec bash {} +' \
+  'if ./t.sh; then echo a; fi' 'if true; then ./t.sh; fi' 'for i in 1 2; do ./t.sh; done' 'while ! ./t.sh; do sleep 1; done' 'F=./t.sh; $F' 'setsid ./t.sh' 'timeout -s KILL 60 ./t.sh' \
+  "ssh h 'bash -s' < t.sh" 'ssh h < t.sh' 'cat t.sh | ssh h' 'tmux new -d "bash t.sh"' 'su bob -c "bash t.sh"' 'flock l ./t.sh' 'bash <<< "$(cat t.sh)"' 'bash -o pipefail t.sh' 'npx tsx t.sh'; do
+  no "python writes, then $r" "$W${NL}$r"; no "cat writes, then $r" "$C${NL}$r"
+done
+no 'written and run on one line' "cat > t.sh <<'EOF' && bash t.sh${NL}$P${NL}EOF"
+no 'tee, then run' "tee -a t.sh > /dev/null <<'EOF'${NL}$P${NL}EOF${NL}bash t.sh"
+no 'a file name in a variable, then a run' "F=t.sh; cat > \$F <<'EOF'${NL}$P${NL}EOF${NL}bash t.sh"
+i=0; while IFS= read -r l; do i=$((i+1)); no "a python body that can run a command ($i)" "python3 - <<'EOF'${NL}${l//PUSH/$P}${NL}EOF"; done <<'EOF'
+import os; os.system('PUSH')
+import subprocess as s; s.run('PUSH', shell=True)
+from os import popen; popen('PUSH')
+import re, os; os.system('PUSH')
+eval("__imp" + "ort__('os').system('PUSH')")
+exec('PUSH')
+import pathlib; pathlib.os.system('PUSH')
+x = f"{__import__('os').system('PUSH')}"
+getattr(re, 'x')('PUSH')
+x = 'a' "b' + os.system('PUSH')
+import shutil # PUSH
+import glob; glob.ｏｓ.system('PUSH')
+EOF
+no 'a python body that the shell changes' "python3 - <<EOF${NL}open('a','w').write('$P')${NL}EOF"
+no 'python output that is run' "\$(python3 - <<'EOF'${NL}print('$P')${NL}EOF${NL})"
+no 'python output into bash' "python3 - <<'EOF' | bash${NL}print('$P')${NL}EOF"
+no 'python output into a file that is run' "python3 - > o.sh <<'EOF'${NL}print('$P')${NL}EOF${NL}bash o.sh"
+no 'python with a module or a script' "python3 -m x <<'EOF'${NL}open('a','w').write('$P')${NL}EOF"
+no 'a python body without its end' "python3 - <<'EOF'${NL}open('a','w').write('$P')"
+no 'a push after a python body' "$W${NL}$P"
+for r in 'timeout 60 bash' 'sudo -u bob bash' 'ssh h' 'docker exec -i c sh' 'xargs -I{} sh -c "{}"' 'while read -r c; do $c; done' 'parallel' './cat'; do
+  no "python output into $r" "python3 - <<'EOF' | $r${NL}print('$P')${NL}EOF"
+done
+i=0; while IFS= read -r l; do i=$((i+1)); no "after a python body: $l" "$W${NL}$l"; done <<'EOF'
+F=./t.sh; nohup $F
+timeout $T ./t.sh
+sudo -n ./t.sh
+command -p ./t.sh
+git rebase -x ./t.sh HEAD~1
+git bisect run ./t.sh
+git -c core.pager=./t.sh log
+git commit -m x
+GIT_PAGER=./t.sh git log
+PATH=.; cat x
+EOF
+for r in "echo '==>'${NL}bash t.sh" "echo 'run -->'${NL}./t.sh" "true # ok >${NL}./t.sh"; do
+  no "python writes, a line ends in >, then a run" "$W${NL}$r"; no "cat writes, a line ends in >, then a run" "$C${NL}$r"
+done
+no 'a second python that runs the file' "$W${NL}python3 - <<'EOF2'${NL}import subprocess; subprocess.run(['bash', 't.sh'])${NL}EOF2"
+no 'python output into python' "python3 - <<'EOF' | python3${NL}print('$P')${NL}EOF"
+for r in 'F=./t.sh; nohup $F' 'timeout $T ./t.sh' 'sudo -n ./t.sh'; do no "cat writes, then $r" "$C${NL}$r"; done
+ok 'a message file, used by a commit and then edited' "cat > /tmp/msg <<'EOF'${NL}fix: $P${NL}EOF${NL}git commit -F /tmp/msg; sed -n 1p /tmp/msg; scp /tmp/msg h:; unlink /tmp/msg"
+ok 'a file named by a variable, then another script' "cat > \"\$F\" <<'EOF'${NL}$P${NL}EOF${NL}git commit -F \"\$F\"; bash run.sh"
+for b in python3\ - cat; do
+  no "$b in a group, piped" "{ $b <<'EOF'${NL}print('$P')${NL}EOF${NL}} | bash"
+  no "$b with the shell on the next line" "$b <<'EOF' |${NL}print('$P')${NL}EOF${NL}bash"
+done
+no 'python writes a file with a built name' "python3 - <<'EOF'${NL}for n,b in (('a','$P'),('b','$P')): open(n+'.sh','w').write(b)${NL}EOF${NL}bash b.sh"
+no 'any script after a python body' "$W${NL}bash other.sh"
+S="$(printf 'x %.0s' $(seq 1 50000))"; [ "$(NF_GATE_LIMIT_MS=9000 hook "$C${NL}echo $S" | grep -c 'did not finish')" = 0 ] || fail "a long line is read in time"
 git -C "$R" switch -q docs-1
 
 # a git that hangs or a crash is not an answer: refused, never passed
@@ -550,7 +653,7 @@ git -C "$T/light" checkout -q HEAD -- .githooks
 # the text names commands that work from a subfolder too, and none for a layout without a checkout
 git clone -q --sparse "$H" "$T/cone" && git -C "$T/cone" sparse-checkout set sub && rm -rf "$T/cone/.githooks"
 nohooks "git push origin main" "$T/cone/sub" || fail "a cone copy without the hook files must be refused"
-hook "git push origin main" "$T/cone/sub" | grep -q "git -C $T/cone checkout HEAD -- .githooks" || fail "the text names the top folder"
+hook "git push origin main" "$T/cone/sub" | grep -q "git -C '$T/cone' checkout HEAD -- .githooks" || fail "the text names the top folder"
 git -C "$T/cone" sparse-checkout add .githooks && git -C "$T/cone" checkout -q HEAD -- .githooks
 [ -z "$(hook "git push origin main" "$T/cone/sub")" ] || fail "the named commands restore a cone copy"
 git clone -q --bare "$H" "$T/hbare" && hook "git push origin main" "$T/hbare" | grep -q 'Push from a worktree of the branch' || fail "a bare repo with hook files in the branch"

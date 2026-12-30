@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.22.13
+
+- Review gate: a Python text block that can only read and write text (no import, call or f-string that reaches a command) is data, like a block for `cat`, when the rest of the command only reads (`cat`, `git diff`, `grep`, `bash -n` and similar). Until now a test file or a page that names a push could not be written that way.
+- Review gate: a text block that names a push is refused when the same command also runs the file it is written to (a shell, `source`, a direct call, a launcher, a pipe into a shell, a copy of the file).
+- So: write the file in one command and run it in the next.
+- Review gate: a push or a PR command right after a written line break or tab (`\n`, `\r`, `\t`) in a program text is seen. Until now `'cd x\ngit push'` passed in a Python block, in `python -c` and in `printf … | bash`.
+- Review gate: a line that ends in `>` or `<` (`echo '==>'`) no longer hides the first word of the next line.
+- Review gate: a Python text block for git's own files (`.git`, `.githooks`, a git config file) is not text only.
+- Review gate: `git stash push` is no push.
+
 ## 0.22.12
 
 - Review gate: a push from a copy that does not hold the repo's own `.githooks/pre-push` (a sparse copy, a clone without a checkout) is refused in every repo, gated or not. Git skips a missing hook without a word. The text names the command that restores the files.
