@@ -280,9 +280,10 @@ const NPM_VERSION = 'npm version';
 function npmCommits(t, i) {
   const k = t.findIndex((x, j) => j >= i && /^(npm|pnpm|yarn)$/.test(path.basename(x)));
   if (k < 0) return false;
-  const a = t.slice(k + 1).filter((x, j, all) => !/^(--prefix|-C|--dir|--cwd|-w|--workspace)$/.test(all[j - 1] || ''));
-  const words = a.filter((x) => !x.startsWith('-'));
-  return words[0] === 'version' && (words.length > 1 || a.some((x) => /^--(new-version|major|minor|patch)\b/.test(x))) && !a.some((x) => /^--(no-git-tag-version|git-tag-version=false)$/.test(x));
+  const end = t.findIndex((x, j) => j > k && x.startsWith('#')), a = t.slice(k + 1, end < 0 ? undefined : end), v = a.indexOf('version');
+  if (v < 0 || a.slice(0, v).some((x) => /^(run|run-script|exec|x|dlx|view|info|show|v|config|help|install|i|add)$/.test(x))) return false; // the word is an argument
+  if (a.some((x) => /^(--no-git-tag-version|--git-tag-version=false|--help|-h)$/.test(x)) || (path.basename(t[k]) === 'npm' && a.some((x) => /^(-w|--workspaces?)(=|$)/.test(x)))) return false; // npm leaves git alone in a workspace
+  return a.slice(v + 1).some((x) => !x.startsWith('-') || /^--(new-version|major|minor|patch|pre)/.test(x));
 }
 // em-run-step hands its text to a lane as an instruction and never runs it (2026-12-29: "push a tag" in that text was refused).
 const EM_STEP = /(^|\/)em-run-step\.cjs$/;
@@ -491,7 +492,7 @@ function analyze(text, cwd, depth = 0) {
   // A push inside a substitution is refused, whatever quotes stand around it (2026-12-24: echo "$(git push …)" passed as prose).
   for (const x of [...substitutions(h.text), ...substitutions(h.loose, true).map((y) => ({ text: y.text }))]) {
     const p = pushy(x.text);
-    if (!p && (x.at === undefined || !/\bgit\b/.test(x.text))) continue;
+    if (!p && (x.at === undefined || !/\b(git|npm|pnpm|yarn)\b/.test(x.text))) continue;
     const r = analyze(x.text, cwd, depth + 1);
     if (x.at !== undefined) res.moves = res.moves || r.moves;
     if (!p) continue;
@@ -513,7 +514,9 @@ function analyze(text, cwd, depth = 0) {
     if (!pushy(m[0])) continue;
     const t = tokens(unquote(pre.slice(0, m.index)).split(/&&|\|\||[;&|\n(]/).pop());
     const i = cmdStart(t, {}), w = word(t, i);
-    if (!HARMLESS.has(w) && !(w === 'node' && EM_STEP.test(t[i + 1] || ''))) res.wrapper = true;
+    // a \' or $' or a comment before it can pair the quotes wrongly, then this "text" may be real commands: no exemption
+    const data = w === 'node' && EM_STEP.test(t[i + 1] || '') && !/[\\#]|\$'/.test(unquote(pre.slice(0, m.index)));
+    if (!HARMLESS.has(w) && !data) res.wrapper = true;
   }
   let s = unquote(pre);
 

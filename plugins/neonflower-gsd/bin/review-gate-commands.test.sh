@@ -70,18 +70,22 @@ ok 'commit, then delete a remote branch' 'git switch main && git push origin --d
 ok 'commit and push where the gate is off' 'git commit -m x && git push origin main' "$N"
 
 # npm version commits and tags
-for c in 'npm version patch' 'npm version 1.2.3 -m "v%s"' 'npm --prefix app version minor' 'rtk npm version patch' 'yarn version --patch' 'pnpm version major' "bash -c 'npm version patch'"; do
+for c in 'npm version patch' 'npm version 1.2.3 -m "v%s"' 'npm --prefix app version minor' 'rtk npm version patch' 'yarn version --patch' 'pnpm version major' "bash -c 'npm version patch'" 'V=$(npm version patch)' 'V=`npm version patch`' 'echo "$(npm version patch)"' 'npm --loglevel silent version patch' 'pnpm --filter app version patch' 'yarn workspace a version --patch' 'yarn version --prerelease'; do
   no "$c, then push" "$c && $P" 'npm version and the push'
 done
-for c in 'npm version' 'npm version --json' 'npm version patch --no-git-tag-version' 'npm run version patch' 'npm view x version' 'echo npm version patch' '# npm version patch'; do
+for c in 'npm version' 'npm version --json' 'npm version patch --no-git-tag-version' 'npm run version patch' 'npm view x version' 'V=$(npm view x version)' 'npm version patch -w app' 'npm version # show' 'npm version patch --help' 'echo npm version patch' '# npm version patch'; do
   ok "$c, then push" "$c$NL$P"
 done
+no 'a flag that only a comment names' "npm version patch # --no-git-tag-version$NL$P" 'npm version and the push'
 # em-run-step takes its text as data
 E='node "$EM/em-run-step.cjs"'
 ok 'an instruction that names a push' "$E resume lane-a \"Fix the git hook. Do not push a tag, then git push origin x later.\""
 ok 'the same with options before and after' "NF=1 node /p/bin/em-run-step.cjs start lane-a --prompt 'use git, never push a tag' --fresh"
 no 'an instruction, then an unreviewed push' "$E resume lane-a 'use git, push a tag' && git commit -m x && $P" "$M"
 no 'a push in $( ) inside the instruction' "$E resume lane-a \"x \$($P)\"" 'cannot read'
+for c in "$E resume a 'don'\\''t stop' && $P && echo 'done'" "$E resume a \$'Don\\'t stop' && $P && echo 'done'" "$E resume a don\\'t; ssh h \"$P\"; echo 'x'" "node em-run-step.cjs # it's$NL$P${NL}echo 'x'"; do
+  no "a push behind quotes that pair wrongly: $c" "$c" 'cannot read'
+done
 no 'another script with the same text' "node run.cjs 'git push origin fix-1'" 'cannot read'
 no 'the name only as an argument' "node run.cjs em-run-step.cjs 'git push origin fix-1'" 'cannot read'
 
