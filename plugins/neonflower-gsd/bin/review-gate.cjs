@@ -2,6 +2,7 @@
 // Review gate: no push and no PR without a code review AND a security review of the exact commit.
 // Records live inside .git like the ship gate's marker: <git common dir>/nf-reviews/<sha>.json (the tree stays clean).
 // Only repos with .planning/config.json are gated; neonflower.review_gate: false turns it off for a repo.
+// In every repo: a push from a copy that lacks the repo's own .githooks/pre-push is refused.
 // In a gated repo the hook fails closed: a command that looks like a push or PR but whose target it cannot tell is refused.
 //   review-gate.cjs                     PreToolUse hook on Bash (JSON on stdin): denies git push, gh pr create|new|ready and the same through gh api
 //   review-gate.cjs round code|security|security-fix --from base|<rev> --findings N
@@ -556,9 +557,9 @@ function analyze(text, cwd, depth = 0) {
       const g = gitSub(t, i, c);
       if (t.some((x, k) => k > i && x.includes('$') && (/^(-C|--git-dir)$/.test(t[k - 1]) || x.startsWith('--git-dir=')))) res.varDir = true;
       if (g.deny) { res.cmds++; res.items.push({ c: g.c, deny: g.deny }); continue; }
-      if (g.sub === 'push') { res.cmds++; send(pushTargets(g.c, g.args)); continue; }
+      if (g.sub === 'push') { res.cmds++; send(pushTargets(g.c, g.args).map((x) => ({ ...x, push: true }))); continue; }
       const al = aliasPushes(g.c, g.sub, depth);
-      if (al) { if (al !== 'maybe') res.cmds++; res.items.push({ c: g.c, deny: PLAIN(`git ${g.sub} is an alias that pushes, or one that the gate cannot read`) }); }
+      if (al) { if (al !== 'maybe') res.cmds++; res.items.push({ c: g.c, push: al === true, deny: PLAIN(`git ${g.sub} is an alias that pushes, or one that the gate cannot read`) }); }
     } else if (w === 'gh') {
       const call = ghCall(t, i, text);
       if (call) { res.cmds++; send(ghTarget(c, call)); }
@@ -579,15 +580,35 @@ function verdict(input) {
   // an apostrophe in a comment line (# don't) pairs with a later quote and hides what is between: read the command without them too
   return judge(raw, cwd) || (/^\s*#.*['"`]/m.test(raw) ? judge(raw.replace(/^\s*#.*$/gm, ''), cwd) : null);
 }
+// The branch has .githooks/pre-push but this copy does not hold it (sparse, or without a checkout): git then skips the check
+// without a word. A core.hooksPath that leads to a pre-push elsewhere is fine. Returns the refusal, or null.
+// Not seen: a branch with the file that is sent from a checkout of a branch without it.
+function hooksMissing(c) {
+  if (!git(c, 'rev-parse', '--verify', '--quiet', 'HEAD:.githooks/pre-push')) return null;
+  const top = topOf(c);
+  if (top && fs.existsSync(path.join(top, '.githooks', 'pre-push'))) return null;
+  const p = git(c, 'config', '--type=path', '--get', 'core.hooksPath');
+  if (p && fs.existsSync(path.resolve(top || c.dir, p, 'pre-push'))) return null;
+  const why = `Review gate: this repo checks each push with .githooks/pre-push, but the copy in ${top || c.dir} does not hold that file, so the push would go out unchecked.`;
+  if (!top || git({ dir: top }, 'rev-parse', '--is-inside-work-tree') !== 'true') return `${why} Push from a worktree of the branch.`;
+  return `${why} Restore it: git -C ${top} checkout HEAD -- .githooks (in a sparse copy first: git -C ${top} sparse-checkout add .githooks). Then push again.`;
+}
 function judge(raw, cwd) {
   const r = analyze(raw, cwd);
   if (r.varDir && (r.cmds > 0 || r.direct > 0 || r.wrapper)) return PLAIN('the folder is in a variable, so the gate cannot tell which repo this pushes');
   if ((r.wrapper || r.direct > r.cmds) && (r.dirs.some((d) => fs.existsSync(d) && gated({ dir: d })) || r.items.some((x) => gated(x.c)))) {
     return PLAIN('this command pushes or opens a PR in a way the gate cannot read (a wrapper, a subshell or a substitution)');
   }
+  const hooks = new Map();
   for (const it of r.items) {
     // a folder that this command makes first (git worktree add): the folder the command starts in decides
     const there = fs.existsSync(it.c.dir);
+    // before the question whether the repo is gated: its own check counts in every repo that has one
+    if (there && it.push) {
+      const k = `${it.c.dir}\0${it.c.gd || ''}`;
+      if (!hooks.has(k)) hooks.set(k, hooksMissing(it.c)); // once per folder: push --all has an item per branch
+      if (hooks.get(k)) return hooks.get(k);
+    }
     if (!(there ? gated(it.c, it.rev) : gated({ dir: cwd }))) continue;
     if (it.deny) return it.deny;
     if (!there) return PLAIN(`the folder ${it.c.dir} does not exist yet`);
