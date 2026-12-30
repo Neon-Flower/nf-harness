@@ -688,7 +688,7 @@ function cli(argv) {
   return 0;
 }
 
-// The hook limit is 30 s and a hook that runs into it lets the call through: the check runs in a child and is refused before that.
+// The hook limit is 30 s. The check runs in a child and is refused before that, with a reason.
 // NF_GATE_LIMIT_MS (self-test) can only shorten it.
 const HOOK_MS = Math.min(25000, Math.max(1, parseInt(process.env.NF_GATE_LIMIT_MS, 10) || 25000));
 const deny = (why) => fs.writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } }));
@@ -701,7 +701,7 @@ if (require.main === module) {
     try { process.exit(cli(process.argv.slice(2))); } catch (e) { console.error(`review gate: ${e.message}`); process.exit(2); }
   }
   let buf = '';
-  process.stdin.on('data', (d) => { buf += d; });
+  process.stdin.setEncoding('utf8').on('data', (d) => { buf += d; });
   process.stdin.on('end', () => {
     if (!child) {
       let cmd; try { cmd = JSON.parse(buf).tool_input.command; } catch { /* refused below */ }
