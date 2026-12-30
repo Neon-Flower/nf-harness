@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.22.13
+
+- Review gate: a Python text block that can only read and write text (no import, call or f-string that reaches a command) is data, like a block for `cat`. Until now a test file or a page that names a push could not be written that way.
+- Review gate: a text block that names a push is refused when the same command also runs the file it is written to (a shell, `source`, a pipe into a shell, a copy of the file). Write the file in one command and run it in the next.
+
 ## 0.22.12
 
 - Review gate: a push from a copy that does not hold the repo's own `.githooks/pre-push` (a sparse copy, a clone without a checkout) is refused in every repo, gated or not. Git skips a missing hook without a word. The text names the command that restores the files.

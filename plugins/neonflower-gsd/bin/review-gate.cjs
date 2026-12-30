@@ -297,14 +297,52 @@ const RUNNER = String.raw`(?:\S*\/)?(?:bash|sh|zsh|dash|ksh)`;
 const PIPED = new RegExp(String.raw`\|&?\s*(?:(?:sudo|env|nohup|command|exec|\w+=\S*)\s+)*${RUNNER}(?![\w./-])`, 'g');
 const RUNS_NEXT = new RegExp(String.raw`(?:^|[\s;&|({])(?:${RUNNER}|eval|source|\.)\s+(?:-\S+\s+)*["']?$`);
 // Heredocs: a body fed to a shell is commands (kept); a body fed to cat, tee, git commit -F and similar is data (cut);
-// a body fed to anything else (python, node, ssh, xargs) is a wrapper when it mentions a push.
-function heredocs(s) {
+// a body fed to anything else (python, node, ssh, xargs) is a wrapper when it mentions a push. Two rules on top:
+// a Python body that can only read and write text is data too, and data with a push in it is a wrapper when the same command
+// also runs the file it is written to.
+const PY_LIBS = 're|json|pathlib|textwrap|string|datetime|collections|itertools|math|hashlib|difflib|csv|html|glob';
+const PY_IMPORT = new RegExp(String.raw`^[ \t]*(?:from[ \t]+(?:${PY_LIBS})[ \t]+import[ \t]+\w+(?:[ \t]*,[ \t]*\w+)*|import[ \t]+(?:${PY_LIBS})(?:[ \t]*,[ \t]*(?:${PY_LIBS}))*)[ \t]*$`, 'gm');
+const PY_STRING = /#[^\n]*|(?<!\w)([a-zA-Z]{0,2})('''(?:\\[^]|[^\\])*?'''|"""(?:\\[^]|[^\\])*?"""|'(?:\\[^]|[^'\\\n])*'|"(?:\\[^]|[^"\\\n])*")/g;
+function pyTextOnly(body) {
+  if (body.length > 200000) return false;
+  // strings are data, but an f-string holds code; what is left must not reach a way to run something
+  const code = body.replace(PY_STRING, (m, p, q) => (p && /f/i.test(p) ? ` ${q.replace(/^['"]+|['"]+$/g, '')} ` : ' 0 ')).replace(PY_IMPORT, '');
+  return !/['"\\]|[^\x00-\x7f]|__|\b(?:import|os|sys|exec\w*|eval|getattr|attrgetter|methodcaller|vars|globals|locals|builtins|modules|subprocess|popen|system|spawn\w*|loader|codecs|io)\b/i.test(code);
+}
+// Does the command (without heredoc bodies) run a file that it also writes? names: the targets of > and tee, and their copies.
+function runsWritten(cmd, extra) {
+  const q = cmd.replace(/"([^"\s]*)"|'([^'\s]*)'/g, '$1$2'); const names = new Set(extra);
+  const add = (x) => { const b = path.basename(x); if (b && x !== '/dev/null') names.add(b); };
+  for (const m of q.matchAll(/>[>|]?\s*([^\s;&|<>()]+)/g)) add(m[1]);
+  for (const m of q.matchAll(/\btee\s+([^;&|<>()\n]+)/g)) for (const x of tokens(m[1])) if (!x.startsWith('-')) add(x);
+  const segs = q.replace(/>[>|]?\s*[^\s;&|<>()]+/g, ' ').split(/\$\(|&&|\|\||[;&|\n(){}`]/).map(tokens).filter((t) => t.length);
+  for (const t of segs) if (/^(cp|mv|ln|install)$/.test(word(t, cmdStart(t, {}))) && t.some((x) => names.has(path.basename(x)))) t.slice(1).forEach(add);
+  const hit = (x) => names.has(path.basename(x)) || /[$*?[]/.test(path.basename(x)); // a name that only the shell knows counts
+  const named = [...names].some((n) => segs.some((t) => t.some((x) => x.includes(n))));
+  return segs.some((t) => {
+    if (names.has(word(t, cmdStart(t, {})))) return true;
+    return t.some((x, k) => {
+      const w = path.basename(x); const a = t.slice(k + 1).filter((y) => !/^[-<+]/.test(y));
+      if (/^(python[\d.]*|node|perl|ruby)$/.test(w)) return a.length > 0 && hit(a[0]);
+      if (!SHELLS.has(w) && !/^(source|\.|eval|xargs|parallel)$/.test(w)) return false;
+      return a.some(hit) || ((!a.length || t[k + 1].startsWith('-') || /^(eval|xargs|parallel)$/.test(w)) && named) || [...names].some((n) => n.includes('$'));
+    });
+  });
+}
+function heredocs(s, depth = 0) {
   const noJoin = () => { out[out.length - 1] = out[out.length - 1].replace(/\\+$/, ''); }; // the line after a body never joins the line before it
-  const out = []; const ends = []; const loose = []; let wrapper = false; // loose: cut lines whose $( ) and backticks the shell still runs
+  const out = []; const ends = []; const loose = []; let wrapper = false; let held = false; const names = []; // loose: cut lines whose $( ) and backticks the shell still runs
   for (const line of s.split('\n')) {
     if (ends.length) {
       const e = ends[0];
-      if (line.replace(/^\t+/, '').trim() === e.word) { ends.shift(); noJoin(); continue; }
+      if (line.replace(/^\t+/, '').trim() === e.word) {
+        if (e.py && e.pushy) {
+          if (pyTextOnly(e.py.join('\n'))) { held = true; for (const m of e.py.join('\n').matchAll(/["']([^"'\s]{1,300})["']/g)) names.push(path.basename(m[1])); } else wrapper = true;
+        }
+        ends.shift(); noJoin(); continue;
+      }
+      if (e.py) { e.py.push(line); e.pushy = e.pushy || pushy(line); continue; }
+      if (e.mode === 'cut' && pushy(line)) held = true;
       if (e.mode === 'keep') out.push(line); else if (e.mode === 'runner' && pushy(line)) wrapper = true;
       if (e.mode !== 'keep' && !e.quoted) loose.push(line);
       continue;
@@ -315,10 +353,13 @@ function heredocs(s) {
     for (const m of vis.matchAll(/<<(?!<)-?\s*(['"]?)([\w.-]+)\1/g)) {
       const t = tokens(vis.slice(0, m.index).split(/&&|\|\||[;&|(]/).pop()); const w = word(t, cmdStart(t, {}));
       const run = vis.slice(m.index).split(/&&|\|\||;/)[0].search(PIPED) >= 0 || RUNS_NEXT.test(vis.slice(0, m.index).replace(/(?:[$<]\(|`)[^()`]*$/, ''));
-      ends.push({ word: m[2], quoted: !!m[1], mode: SHELLS.has(w) || run ? 'keep' : DATA.has(w) ? 'cut' : 'runner' });
+      // only a quoted body at the top level: the shell changes nothing in it, and its output is not run as a command
+      const py = !run && m[1] && depth === 0 && /^python[\d.]*$/.test(w) && t.slice(cmdStart(t, {}) + 1).every((x) => /^-[IBSEsuq]*$/.test(x)) && !/\$\(|`|[<>]\(/.test(out.join('\n'));
+      ends.push({ word: m[2], quoted: !!m[1], py: py ? [] : null, mode: SHELLS.has(w) || run ? 'keep' : DATA.has(w) ? 'cut' : 'runner' });
       out[out.length - 1] = out[out.length - 1].split(m[0]).join(' '); // read once: a nested check would cut what follows as a second body
     }
   }
+  if (ends.some((e) => e.py && e.pushy) || (held && runsWritten(out.join('\n'), names))) wrapper = true; // a body without its end mark is not read
   // `git \` + line break + `push` is one line. Not after a #: a comment does not continue, joining would hide the next line.
   const text = out.join('\n').replace(/\\([^])/g, (m, c, at, all) => (c === '\n' && !all.slice(all.lastIndexOf('\n', at) + 1, at).includes('#') ? '' : m));
   return { text, loose: loose.join('\n'), wrapper };
@@ -491,7 +532,7 @@ function analyze(text, cwd, depth = 0) {
   const res = { items: [], cmds: 0, direct: 0, wrapper: false, varDir: false, moves: '', dirs: [cwd] };
   if (EM_CALL.test(text)) return res;
   if (depth > 3) { res.wrapper = pushy(text); return res; }
-  const h = heredocs(text);
+  const h = heredocs(text, depth);
   res.wrapper = h.wrapper;
   // A push inside a substitution is refused, whatever quotes stand around it (2026-12-24: echo "$(git push …)" passed as prose).
   for (const x of [...substitutions(h.text), ...substitutions(h.loose, true).map((y) => ({ text: y.text }))]) {

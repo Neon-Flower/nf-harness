@@ -440,6 +440,42 @@ ok 'a quoted heredoc written to a file' "cat > /dev/null <<'EOF'${NL}\$($P)${NL}
 ok 'a harmless substitution' 'echo "$(git log --oneline | grep push)"'
 ok 'a search for the words' "echo \"\$(grep -c '$P' log)\""
 ok 'a pipe into a script name' "echo x | sh.py; echo '$P'"
+# text that is only written into a file is no push; when the same command also runs that file, it is refused
+W="python3 - <<'EOF'${NL}import re${NL}s = open('t.sh').read()${NL}open('t.sh', 'w').write(s + 'run 2 \"$P\"\\n')${NL}EOF"
+C="cat > d/t.sh <<'EOF'${NL}$P${NL}EOF"
+ok 'a python body that only writes text' "$W"
+ok 'the same with a folder in a variable' "T=/x; cd \$T/pg && $W"
+ok 'text that names import and os.system' "python3 - <<'EOF'${NL}open('t.py','w').write('''import os; os.system(\"$P\")''')${NL}EOF"
+ok 'another script after it' "$W${NL}bash other.test.sh; node tool.cjs t.sh"
+ok 'cat into a file, another script after it' "$C${NL}bash other.test.sh"
+ok 'the written file is only read' "$C${NL}grep -c push d/t.sh; shellcheck d/t.sh; git add d/t.sh"
+for r in 'bash t.sh' 'bash -x d/t.sh' 'sh ./t.sh' '. ./t.sh' 'source t.sh' 'chmod +x t.sh; ./t.sh' 'timeout 60 bash t.sh' 'cat t.sh | bash' 'bash < t.sh' 'cp t.sh u.sh; bash u.sh' 'bash "$F"' 'bash *.sh' 'bash -c "cd d; ./t.sh"' 'echo t.sh | xargs bash' '(cd d && bash t.sh)' 'x=$(bash t.sh)' 'bash "t.sh"' 'if true; then bash t.sh; fi' 'python3 t.sh' 'find . -name t.sh -exec bash {} +'; do
+  no "python writes, then $r" "$W${NL}$r"; no "cat writes, then $r" "$C${NL}$r"
+done
+no 'written and run on one line' "cat > t.sh <<'EOF' && bash t.sh${NL}$P${NL}EOF"
+no 'tee, then run' "tee -a t.sh > /dev/null <<'EOF'${NL}$P${NL}EOF${NL}bash t.sh"
+no 'a file name in a variable, then a run' "F=t.sh; cat > \$F <<'EOF'${NL}$P${NL}EOF${NL}bash t.sh"
+i=0; while IFS= read -r l; do i=$((i+1)); no "a python body that can run a command ($i)" "python3 - <<'EOF'${NL}${l//PUSH/$P}${NL}EOF"; done <<'EOF'
+import os; os.system('PUSH')
+import subprocess as s; s.run('PUSH', shell=True)
+from os import popen; popen('PUSH')
+import re, os; os.system('PUSH')
+eval("__imp" + "ort__('os').system('PUSH')")
+exec('PUSH')
+import pathlib; pathlib.os.system('PUSH')
+x = f"{__import__('os').system('PUSH')}"
+getattr(re, 'x')('PUSH')
+x = 'a' "b' + os.system('PUSH')
+import shutil # PUSH
+import glob; glob.ｏｓ.system('PUSH')
+EOF
+no 'a python body that the shell changes' "python3 - <<EOF${NL}open('a','w').write('$P')${NL}EOF"
+no 'python output that is run' "\$(python3 - <<'EOF'${NL}print('$P')${NL}EOF${NL})"
+no 'python output into bash' "python3 - <<'EOF' | bash${NL}print('$P')${NL}EOF"
+no 'python output into a file that is run' "python3 - > o.sh <<'EOF'${NL}print('$P')${NL}EOF${NL}bash o.sh"
+no 'python with a module or a script' "python3 -m x <<'EOF'${NL}open('a','w').write('$P')${NL}EOF"
+no 'a python body without its end' "python3 - <<'EOF'${NL}open('a','w').write('$P')"
+no 'a push after a python body' "$W${NL}$P"
 git -C "$R" switch -q docs-1
 
 # a git that hangs or a crash is not an answer: refused, never passed
