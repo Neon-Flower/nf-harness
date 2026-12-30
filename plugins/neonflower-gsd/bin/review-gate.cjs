@@ -617,7 +617,7 @@ function analyze(text, cwd, depth = 0) {
   }
 
   while (/\$\([^()]*\)/.test(s)) s = s.replace(/\$\([^()]*\)/g, '$SUB');
-  s = s.replace(/`[^`]*`/g, '$SUB').replace(/\d*>&\d+|&>>?\s*\S+|\d*>>?\s*\S+|(?<!<)<(?!<)\s*\S+/g, ' '); // redirections are not arguments
+  s = s.replace(/`[^`]*`/g, '$SUB').replace(/\d*>&\d+|&>>?[ \t]*\S+|\d*>>?[ \t]*\S+|(?<!<)<(?!<)[ \t]*\S+/g, ' '); // redirections are not arguments; a target stands on the same line
   let dir = cwd; let gd;
   // after a git command that moves the branch, the commit the gate can read is not the one that is sent
   const send = (items) => res.items.push(...items.map((x) => (res.moves ? { ...x, deny: MOVED(res.moves) } : x)));

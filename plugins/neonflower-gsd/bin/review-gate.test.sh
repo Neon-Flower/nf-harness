@@ -440,6 +440,13 @@ ok 'a quoted heredoc written to a file' "cat > /dev/null <<'EOF'${NL}\$($P)${NL}
 ok 'a harmless substitution' 'echo "$(git log --oneline | grep push)"'
 ok 'a search for the words' "echo \"\$(grep -c '$P' log)\""
 ok 'a pipe into a script name' "echo x | sh.py; echo '$P'"
+# a line that ends in > or < does not take the first word of the next line
+for e in "echo '==>'" "echo '<--' '<'" 'true # ok >'; do
+  denied "$e${NL}git commit -m x${NL}git push origin rev-1" || fail "a commit after '$e', then a push, must be refused"
+  no "a push after '$e'" "$e${NL}$P"
+  ok "a reviewed push after '$e'" "$e${NL}git push origin rev-1"
+done
+ok 'a reviewed push with redirections' "git push origin rev-1 > /dev/null 2>&1 < /dev/null"
 # a call right after a written line break or tab in a program text is a call: \b sees one word there ("ngit")
 for q in "$P" 'gh pr create --draft' 'gh pr ready'; do for e in '\n' '\t' '\r\n'; do
   no "python -c runs $e$q" "python3 -c \"import subprocess; subprocess.run('cd x$e$q', shell=True)\""

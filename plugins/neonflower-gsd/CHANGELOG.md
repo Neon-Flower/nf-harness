@@ -6,6 +6,7 @@
 - Review gate: a text block that names a push is refused when the same command also runs the file it is written to (a shell, `source`, a direct call, a launcher, a pipe into a shell, a copy of the file).
 - So: write the file in one command and run it in the next.
 - Review gate: a push or a PR command right after a written line break or tab (`\n`, `\r`, `\t`) in a program text is seen. Until now `'cd x\ngit push'` passed in a Python block, in `python -c` and in `printf … | bash`.
+- Review gate: a line that ends in `>` or `<` (`echo '==>'`) no longer hides the first word of the next line.
 
 ## 0.22.12
 
