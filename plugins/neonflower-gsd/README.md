@@ -72,8 +72,10 @@ Then run `/gsd-surface profile full` once to restage.
 ```bash
 node bin/render-dashboard.cjs --self-test
 bash bin/phase-repos.test.sh
+bash bin/plan-gates.test.sh   # both plan:post gates on GSD 1.24.0 and 1.26.0 (npm, about 1 min)
 bash bin/docs-gate.test.sh
-bash bin/review-gate.test.sh
+bash bin/review-gate.test.sh            # about 1 min
+bash bin/review-gate-commands.test.sh   # which commands it reads, a few seconds
 bash hooks/autoinstall.test.sh
 node bin/proto-a11y.cjs --self-test
 node bin/ux-gate.cjs --self-test
@@ -93,12 +95,28 @@ UX gate rollout per app: ONE product PR that adds the rules file (`PATTERNS.md`)
 2. `gsd-tools loop render-hooks <point> --raw` for `discuss:pre`, `plan:pre`, `plan:post`, `verify:pre`, `verify:post`, `ship:pre` lists the neonflower entries.
 3. `grep -c render-hooks ~/.claude/gsd-core/workflows/{discuss-phase,plan-phase,verify-work,ship}.md` is above 0 for each file.
 4. Read the CHANGELOG entries for the verifier, verify-work and gap closure. If upstream now does part of the gap budget or browser UAT (issue open-gsd/gsd-core#3858), remove our text instead of fighting it.
-5. `gsd-tools effort sync --apply` (re-stamps the `effort:` lines from `~/.gsd/defaults.json`), `/gsd-surface profile full`, and `node bin/render-dashboard.cjs --self-test`.
+5. `/gsd-surface profile full` and `node bin/render-dashboard.cjs --self-test`.
+6. Put our `effort:` lines back: the update writes the GSD defaults (executor and verifier high, planner xhigh, plan-checker low). Before the update:
+
+   ```bash
+   B="$HOME/gsd-agents-before"; mkdir "$B" && cp -a ~/.claude/agents/gsd-*.md "$B/"
+   ```
+
+   After the update and step 5 (an agent without an `effort:` line before gets none):
+
+   ```bash
+   B="$HOME/gsd-agents-before"
+   for f in "$B"/gsd-*.md; do t="$HOME/.claude/agents/$(basename "$f")"; [ -f "$t" ] || continue
+     E="$(sed -n '2,/^---$/{/^effort:/p;}' "$f")" awk 'NR==1{print;next} !d&&/^effort:/{next} !d&&/^---$/{if(ENVIRON["E"]!="")print ENVIRON["E"];d=1} {print}' "$t" > "$t.new" && mv "$t.new" "$t"
+   done
+   diff <(cd "$B" && grep -H '^effort:' gsd-*.md) <(cd ~/.claude/agents && grep -H '^effort:' $(ls "$B")) && echo "effort lines are back" && rm -r "$B"
+   ```
 
 ## Known limits
 
 - `plan:pre` gates run only inside GSD's UI-spec branch, so both gates sit at `plan:post`: they stop the run after the planner wrote the plans, before execution.
 - The review gate trusts the local `origin/<base>` ref, and each round's `--findings` count is what the session reports. A new round 1 starts a new chain and resets the 5-fix-round count; a rebase needs round 1 again.
+- The review gate is a guard against mistakes, not a security control. Branch rules and the merge review stay the control.
 - The review gate sees commands of the Bash tool only: a push inside a script file, or from a plain terminal, is not checked. The record is a local file the session writes: it says the session ran the reviews, and a session could forge it; it cannot prove a reviewer found everything.
 - The review gate fails safe on some harmless commands in gated repos: quoted text that names a push and goes to a command that could run it (`python -c "...git push..."`, `npm run x -- "git push"`, `ssh`) is refused, and so is a push whose folder is in a variable (`cd $DIR && git push`). Say the push plainly instead.
 - `/gsd-ship` (1.16) runs only gates before the PR and only steps after it, so the ship flow is a wrapper skill, not injected text.

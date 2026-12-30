@@ -7,7 +7,7 @@ argument-hint: "[<base ref>]"
 
 # Review before push
 
-Every push and every PR in a repo with `.planning/config.json` needs both reviews of the exact commit: phases (`/nf-ship`), quick tasks (`/gsd-quick`) and hotfixes alike. A `PreToolUse` hook (`bin/review-gate.cjs`) refuses `git push`, `gh pr create` and `gh pr ready` until this skill has recorded the commit. Tag pushes and branch deletions are not gated. Push plainly (`git push origin <branch>`): the hook refuses a push it cannot read (`bash -c`, `eval`, `xargs`, a subshell, a variable refspec, a push alias).
+Every push and every PR in a repo with `.planning/config.json` needs both reviews of the exact commit: phases (`/nf-ship`), quick tasks (`/gsd-quick`) and hotfixes alike. A `PreToolUse` hook (`bin/review-gate.cjs`) refuses `git push`, `gh pr create` and `gh pr ready` until this skill has recorded the commit. Tag pushes and branch deletions are not gated. Commit first, then push in the next command: a push in one command with a commit, merge, switch, reset or rebase before it is refused. Push plainly (`git push origin <branch>`): the hook refuses a push it cannot read (`bash -c`, `eval`, `xargs`, a subshell, a variable refspec, a push alias).
 
 ```bash
 NF="${HOME}/.gsd/capabilities/neonflower"
