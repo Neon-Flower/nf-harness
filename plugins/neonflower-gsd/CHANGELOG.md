@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.22.9
+
+Review gate:
+
+- `npm version <new>` (also pnpm and yarn) before a push in the same command is refused: it commits and tags. `npm version` alone and `--no-git-tag-version` pass.
+- An instruction text for `node …/em-run-step.cjs` is data. A text with the words git and push ("push a tag") was refused as a hidden push. A `$( )` inside it is still read, because the shell runs it.
+
 ## 0.22.8
 
 Review gate:

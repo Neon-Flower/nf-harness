@@ -263,7 +263,7 @@ function fixRounds(rounds) {
   return max;
 }
 const PLAIN = (why) => `Review gate: ${why}. Say the push plainly in its own command: git push origin <branch> (or gh pr create / gh pr ready from the branch's folder).`;
-const MOVED = (sub) => `Review gate: git ${sub} and the push (or PR) are in one command, so the gate would check the commit from before git ${sub}. Run git ${sub} in its own command first, then push in the next one.`;
+const MOVED = (sub) => { const m = sub === NPM_VERSION ? sub : `git ${sub}`; return `Review gate: ${m} and the push (or PR) are in one command, so the gate would check the commit from before ${m}. Run ${m} in its own command first, then push in the next one.`; };
 
 // --- command parsing ---
 const PUSHY = /\bgit\b[\s\S]*\bpush\b|\bgh\b[\s\S]*\bpr\s+(?:-\S+\s+(?:[^\s-]\S*\s+)?)*(create|new|ready)\b/;
@@ -275,6 +275,17 @@ const API_GET = /(?:-X|--method)[\s=]*["']?GET\b/i;
 const pushy = (s) => PUSHY.test(s) || (/\bgh\b/.test(s) && (API_MUTATION.test(s) || (API_PULLS.test(s) && API_WRITE.test(s))));
 // git commands that move a branch or HEAD: a push after one of them in the same command sends a commit the gate never saw.
 const MOVES = new Set(['commit', 'merge', 'switch', 'checkout', 'reset', 'rebase', 'cherry-pick', 'revert', 'pull', 'am', 'update-ref']);
+// npm version <new> commits and tags. Without a new version it only prints; --no-git-tag-version leaves git alone.
+const NPM_VERSION = 'npm version';
+function npmCommits(t, i) {
+  const k = t.findIndex((x, j) => j >= i && /^(npm|pnpm|yarn)$/.test(path.basename(x)));
+  if (k < 0) return false;
+  const a = t.slice(k + 1).filter((x, j, all) => !/^(--prefix|-C|--dir|--cwd|-w|--workspace)$/.test(all[j - 1] || ''));
+  const words = a.filter((x) => !x.startsWith('-'));
+  return words[0] === 'version' && (words.length > 1 || a.some((x) => /^--(new-version|major|minor|patch)\b/.test(x))) && !a.some((x) => /^--(no-git-tag-version|git-tag-version=false)$/.test(x));
+}
+// em-run-step hands its text to a lane as an instruction and never runs it (2026-12-29: "push a tag" in that text was refused).
+const EM_STEP = /(^|\/)em-run-step\.cjs$/;
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 const DATA = new Set(['cat', 'tee', 'git', 'gh', 'head', 'tail', 'sed', 'awk', 'grep', 'wc', 'jq', 'read', 'mapfile', 'sort', 'uniq', 'diff', 'base64', 'printf', 'echo']);
 // Something that runs the text it is given: `… | bash`, or bash, source, . and eval in front of $( ), <( ) or a backtick.
@@ -501,7 +512,8 @@ function analyze(text, cwd, depth = 0) {
   for (const m of pre.matchAll(/"(?:[^"\\]|\\.)*"|'[^']*'/g)) {
     if (!pushy(m[0])) continue;
     const t = tokens(unquote(pre.slice(0, m.index)).split(/&&|\|\||[;&|\n(]/).pop());
-    if (!HARMLESS.has(word(t, cmdStart(t, {})))) res.wrapper = true;
+    const i = cmdStart(t, {}), w = word(t, i);
+    if (!HARMLESS.has(w) && !(w === 'node' && EM_STEP.test(t[i + 1] || ''))) res.wrapper = true;
   }
   let s = unquote(pre);
 
@@ -525,6 +537,7 @@ function analyze(text, cwd, depth = 0) {
     // behind a keyword or a wrapper too (then git commit, xargs git commit): the push parser leaves those to the raw pass above
     const mi = w === 'git' || (!HARMLESS.has(w) && !/^\s*#/.test(seg)) ? t.findIndex((x, k) => k >= i && path.basename(x) === 'git') : -1;
     if (mi >= 0) { const g = gitSub(t, mi, { dir, gd }); res.moves = res.moves || (g.deny ? '' : movesBranch(g.c, g.sub, g.args, depth)); }
+    if (!HARMLESS.has(w) && !/^\s*#/.test(seg) && npmCommits(t, i)) res.moves = res.moves || NPM_VERSION;
     if (/(?:^|\s)gh\s+(?:pr\s+checkout|co)\b/.test(seg) && (w === 'gh' || !HARMLESS.has(w))) res.moves = res.moves || 'checkout';
     const hid = /__INNER(\d+)__/.exec(seg); if (hid && !SHELLS.has(w) && w !== 'eval') res.moves = res.moves || analyze(inner[Number(hid[1])], dir, depth + 1).moves;
     if ((w === 'cd' || w === 'pushd') && t[i + 1] && t[i + 1] !== '-') { if (t[i + 1].includes('$')) res.varDir = true; dir = path.resolve(dir, home(t[i + 1])); res.dirs.push(dir); continue; }
