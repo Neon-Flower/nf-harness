@@ -692,6 +692,8 @@ function cli(argv) {
 // NF_GATE_LIMIT_MS (self-test) can only shorten it.
 const HOOK_MS = Math.min(25000, Math.max(1, parseInt(process.env.NF_GATE_LIMIT_MS, 10) || 25000));
 const deny = (why) => fs.writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } }));
+// Exit 2 with the reason on stderr: Claude Code then does not read stdout, so a stray line there cannot turn a refusal into a pass.
+const refuse = (why) => { deny(why); fs.writeSync(2, why); process.exitCode = 2; };
 
 if (require.main === module) {
   const child = process.argv[2] === 'hook-check';
@@ -702,11 +704,12 @@ if (require.main === module) {
   process.stdin.on('data', (d) => { buf += d; });
   process.stdin.on('end', () => {
     if (!child) {
-      let cmd = ''; try { cmd = String(JSON.parse(buf).tool_input.command); } catch { /* garbage stdin: let the call pass */ }
+      let cmd; try { cmd = JSON.parse(buf).tool_input.command; } catch { /* refused below */ }
+      if (typeof cmd !== 'string') return refuse('Review gate: the check could not read this call, so it did not run. Try once more; if it comes again, the gate or Claude Code is broken.');
       if (!/\b(git|gh)\b/.test(cmd)) return; // most commands: no second process
       const r = spawnSync(process.execPath, [__filename, 'hook-check'], { input: buf, timeout: HOOK_MS, killSignal: 'SIGKILL', maxBuffer: 1 << 24, stdio: ['pipe', 'pipe', 'ignore'] });
-      if (r.error || r.status !== 0) deny(PLAIN('the check of this command did not finish'));
-      else if (r.stdout && r.stdout.length) fs.writeSync(1, r.stdout);
+      if (r.error || r.status !== 0) refuse(PLAIN('the check of this command did not finish'));
+      else if (r.stdout && r.stdout.length) { let why; try { why = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason; } catch { why = PLAIN('the check of this command gave no clear answer'); } refuse(why); }
       return;
     }
     const why = verdict(JSON.parse(buf || '{}')); // a crash ends this child with an error, and the parent refuses the command

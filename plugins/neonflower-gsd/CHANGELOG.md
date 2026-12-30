@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.22.11
+
+- Review gate: when the hook does not answer (time-out, crash, no Node), the command does not run (`onFailure: "block"`, Claude Code 2.1.295 or later). Input that it cannot read is refused.
+  A refusal is now exit code 2 with the reason on stderr (the JSON on stdout stays): a hook that ends with exit 0 and prints something that is not valid JSON does not stop the command, also with `onFailure`.
+  If the gate itself is broken: `"disableAllHooks": true` in `~/.claude/settings.json` turns all hooks off, also in running sessions. Take it out again after the repair.
+
 ## 0.22.10
 
 - Joins the open pull requests #7, #10, #14, #15, #16 and #17.
