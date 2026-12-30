@@ -528,6 +528,26 @@ printf '#!/bin/sh\nkill -9 $$\n' > "$S/gh"; chmod +x "$S/gh"
 [ -z "$(PATH="$S:$PATH" hook "gh pr ready 5" "$N")" ] || fail "a gh that does not finish must not refuse a repo that is not gated"
 [ "$(PATH="$S:$PATH" hook "gh pr ready 5" | grep -c 'cannot read the head commit')" = 1 ] || fail "a gh that does not finish must refuse a gated repo"
 [ -z "$(hook "git -C $N/.git/HEAD lfs ls-files" "$N")" ] || fail "a git command in a folder that is a file is not refused"
+# a copy without the hook files of its repo does not push, gated or not (a sparse copy, a clone without a checkout)
+H="$T/hooked"; git init -q -b main "$H" && mkdir -p "$H/.githooks" "$H/sub" && printf '#!/bin/sh\n' > "$H/.githooks/pre-push" && chmod +x "$H/.githooks/pre-push" && echo x > "$H/sub/a"
+git -C "$H" add -A && git -C "$H" commit -q -m init
+nohooks() { hook "$@" | grep -q 'does not hold that file'; }
+for d in "$H" "$H/sub" "$H/.git"; do [ -z "$(hook "git push origin main" "$d")" ] || fail "a full copy pushes from $d"; done
+git clone -q --no-checkout "$H" "$T/light" && git clone -q --sparse "$H" "$T/sparse" && git -C "$T/sparse" sparse-checkout set --no-cone /sub/
+git -C "$H" worktree add -q --no-checkout "$T/lightwt" -b light-1 && git -C "$H" config alias.up push
+[ ! -e "$T/sparse/.githooks" ] && [ -e "$T/sparse/sub/a" ] || fail "the sparse copy of the test is not sparse"
+for d in light sparse sparse/sub lightwt; do nohooks "git push origin main" "$T/$d" || fail "a push from $d without the hook files must be refused"; done
+nohooks "cd $T/light && git push -u origin HEAD" "$H" || fail "cd into the copy must be refused"
+nohooks "git -C $T/light push" "$H" || fail "git -C into the copy must be refused"
+nohooks "git up origin main" "$T/lightwt" || fail "a push alias in the copy must be refused"
+for c in "git status" "git push origin --delete old" "git push origin :old" "gh pr create --title x" "git log --grep 'git push'"; do nohooks "$c" "$T/light" && fail "not a push of the copy: $c"; done
+git -C "$T/light" config core.hooksPath "$H/.githooks"
+[ -z "$(hook "git push origin main" "$T/light")" ] || fail "a hooks path to a full copy is fine"
+git -C "$T/light" config core.hooksPath .githooks
+nohooks "git push origin main" "$T/light" || fail "a relative hooks path in the copy leads nowhere"
+git -C "$T/light" checkout -q HEAD -- .githooks
+[ -z "$(hook "git push origin main" "$T/light")" ] || fail "the copy pushes after the hook files are restored"
+chmod -x "$T/light/.githooks/pre-push"; nohooks "git push origin main" "$T/light" || fail "git skips a hook that is not executable"
 echo '{"neonflower":{"review_gate":false}}' > "$R/.planning/config.json"
 denied "git push origin docs-1" && fail "review_gate false turns the gate off"
 echo "review-gate self-test ok"

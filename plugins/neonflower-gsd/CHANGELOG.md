@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.22.12
+
+- Review gate: a push from a copy that does not hold the repo's own `.githooks/pre-push` (a sparse copy, a clone without a checkout) is refused in every repo, gated or not. Git skips a missing hook without a word. The text names the command that restores the files.
+
 ## 0.22.11
 
 - Review gate: when the hook does not answer (time-out, crash, no Node), the command does not run (`onFailure: "block"`, Claude Code 2.1.295 or later). Input that it cannot read is refused.
