@@ -263,7 +263,7 @@ function fixRounds(rounds) {
   return max;
 }
 const PLAIN = (why) => `Review gate: ${why}. Say the push plainly in its own command: git push origin <branch> (or gh pr create / gh pr ready from the branch's folder).`;
-const MOVED = (sub) => `Review gate: git ${sub} and the push (or PR) are in one command, so the gate would check the commit from before git ${sub}. Run git ${sub} in its own command first, then push in the next one.`;
+const MOVED = (sub) => { const m = sub === NPM_VERSION ? sub : `git ${sub}`; return `Review gate: ${m} and the push (or PR) are in one command, so the gate would check the commit from before ${m}. Run ${m} in its own command first, then push in the next one.`; };
 
 // --- command parsing ---
 const PUSHY = /\bgit\b[\s\S]*\bpush\b|\bgh\b[\s\S]*\bpr\s+(?:-\S+\s+(?:[^\s-]\S*\s+)?)*(create|new|ready)\b/;
@@ -275,6 +275,20 @@ const API_GET = /(?:-X|--method)[\s=]*["']?GET\b/i;
 const pushy = (s) => PUSHY.test(s) || (/\bgh\b/.test(s) && (API_MUTATION.test(s) || (API_PULLS.test(s) && API_WRITE.test(s))));
 // git commands that move a branch or HEAD: a push after one of them in the same command sends a commit the gate never saw.
 const MOVES = new Set(['commit', 'merge', 'switch', 'checkout', 'reset', 'rebase', 'cherry-pick', 'revert', 'pull', 'am', 'update-ref']);
+// npm version <new> commits and tags. Without a new version it only prints; --no-git-tag-version leaves git alone.
+const NPM_VERSION = 'npm version';
+function npmCommits(t, i) {
+  const k = t.findIndex((x, j) => j >= i && /^(npm|pnpm|yarn)$/.test(path.basename(x)));
+  if (k < 0) return false;
+  const end = t.findIndex((x, j) => j > k && x.startsWith('#')), a = t.slice(k + 1, end < 0 ? undefined : end), v = a.indexOf('version');
+  if (v < 0 || a.slice(0, v).some((x) => /^(run|run-script|exec|x|dlx|view|info|show|v|config|help|install|i|add)$/.test(x))) return false; // the word is an argument
+  if (a.some((x) => /^(--no-git-tag-version|--git-tag-version=false|--help|-h)$/.test(x)) || (path.basename(t[k]) === 'npm' && a.some((x) => /^(-w|--workspaces?)(=|$)/.test(x)))) return false; // npm leaves git alone in a workspace
+  return a.slice(v + 1).some((x) => !x.startsWith('-') || /^--(new-version|major|minor|patch|pre)/.test(x));
+}
+// em-run-step hands its text to a lane as an instruction and never runs it (2026-12-29: "push a tag" in that text was refused).
+// Only when the whole command is this one call: plain words and quotes without escapes or substitutions, no separator, no heredoc.
+const DQ = String.raw`"(?:[^"\\${'`'}$]|\$(?=\w)|\$\{\w+\})*"`, WORD = String.raw`(?:[\w@%+=:,./~-]|\$(?=\w)|\$\{\w+\}|'[^']*'|${DQ})+`;
+const EM_CALL = new RegExp(String.raw`^\s*(?:[A-Za-z_]\w*=(?:${WORD})?[ \t]+)*node[ \t]+(?!["']*-)(?=["']?(?:\S*\/)?em-run-step\.cjs["']?[ \t])${WORD}(?:[ \t]+${WORD})*\s*$`);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 const DATA = new Set(['cat', 'tee', 'git', 'gh', 'head', 'tail', 'sed', 'awk', 'grep', 'wc', 'jq', 'read', 'mapfile', 'sort', 'uniq', 'diff', 'base64', 'printf', 'echo']);
 // Something that runs the text it is given: `… | bash`, or bash, source, . and eval in front of $( ), <( ) or a backtick.
@@ -474,13 +488,14 @@ const unq = (q) => (q[0] === '"' ? q.slice(1, -1).replace(/\\(["\\$`])/g, '$1') 
 // how many the raw text holds, whether a wrapper hides one, and every folder it visits.
 function analyze(text, cwd, depth = 0) {
   const res = { items: [], cmds: 0, direct: 0, wrapper: false, varDir: false, moves: '', dirs: [cwd] };
+  if (EM_CALL.test(text)) return res;
   if (depth > 3) { res.wrapper = pushy(text); return res; }
   const h = heredocs(text);
   res.wrapper = h.wrapper;
   // A push inside a substitution is refused, whatever quotes stand around it (2026-12-24: echo "$(git push …)" passed as prose).
   for (const x of [...substitutions(h.text), ...substitutions(h.loose, true).map((y) => ({ text: y.text }))]) {
     const p = pushy(x.text);
-    if (!p && (x.at === undefined || !/\bgit\b/.test(x.text))) continue;
+    if (!p && (x.at === undefined || !/\b(git|npm|pnpm|yarn)\b/.test(x.text))) continue;
     const r = analyze(x.text, cwd, depth + 1);
     if (x.at !== undefined) res.moves = res.moves || r.moves;
     if (!p) continue;
@@ -525,6 +540,7 @@ function analyze(text, cwd, depth = 0) {
     // behind a keyword or a wrapper too (then git commit, xargs git commit): the push parser leaves those to the raw pass above
     const mi = w === 'git' || (!HARMLESS.has(w) && !/^\s*#/.test(seg)) ? t.findIndex((x, k) => k >= i && path.basename(x) === 'git') : -1;
     if (mi >= 0) { const g = gitSub(t, mi, { dir, gd }); res.moves = res.moves || (g.deny ? '' : movesBranch(g.c, g.sub, g.args, depth)); }
+    if (!HARMLESS.has(w) && !/^\s*#/.test(seg) && npmCommits(t, i)) res.moves = res.moves || NPM_VERSION;
     if (/(?:^|\s)gh\s+(?:pr\s+checkout|co)\b/.test(seg) && (w === 'gh' || !HARMLESS.has(w))) res.moves = res.moves || 'checkout';
     const hid = /__INNER(\d+)__/.exec(seg); if (hid && !SHELLS.has(w) && w !== 'eval') res.moves = res.moves || analyze(inner[Number(hid[1])], dir, depth + 1).moves;
     if ((w === 'cd' || w === 'pushd') && t[i + 1] && t[i + 1] !== '-') { if (t[i + 1].includes('$')) res.varDir = true; dir = path.resolve(dir, home(t[i + 1])); res.dirs.push(dir); continue; }

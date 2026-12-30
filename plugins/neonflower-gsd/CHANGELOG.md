@@ -5,6 +5,13 @@
 - The two `plan:post` gates (discovery says do not proceed, gap budget) work with GSD core 1.24.0 and 1.26.0. Since 1.25.0 GSD refuses a gate command that names the old phase folder placeholder, and `onError: skip` turned that error into a pass: both gates stopped blocking. They read `GSD_GATE_PHASE_DIR` now. GSD 1.24 does not set it, so there they read the folder from the arguments of the calling GSD process. The plugin and GSD core can be updated in any order.
 - Both gates block with a clear message when the phase folder was not passed or does not exist. They passed before.
 - `bin/plan-gates.test.sh` runs both gates on both GSD versions, each in its own trial HOME.
+## 0.22.9
+
+Review gate:
+
+- `npm version <new>` (also pnpm and yarn) before a push in the same command is refused: it commits and tags. `npm version` alone and `--no-git-tag-version` pass.
+- An instruction text for `node …/em-run-step.cjs` is data. A text with the words git and push ("push a tag") was refused as a hidden push. Only when the whole command is that one call, without escapes, substitutions or a second command; everything else is read as before.
+
 ## 0.22.8
 
 Review gate:

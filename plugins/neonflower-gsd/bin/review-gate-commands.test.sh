@@ -69,6 +69,31 @@ ok 'a commit without a push' "git commit -m 'then git push'"
 ok 'commit, then delete a remote branch' 'git switch main && git push origin --delete old'
 ok 'commit and push where the gate is off' 'git commit -m x && git push origin main' "$N"
 
+# npm version commits and tags
+for c in 'npm version patch' 'npm version 1.2.3 -m "v%s"' 'npm --prefix app version minor' 'rtk npm version patch' 'yarn version --patch' 'pnpm version major' "bash -c 'npm version patch'" 'V=$(npm version patch)' 'V=`npm version patch`' 'echo "$(npm version patch)"' 'npm --loglevel silent version patch' 'pnpm --filter app version patch' 'yarn workspace a version --patch' 'yarn version --prerelease'; do
+  no "$c, then push" "$c && $P" 'npm version and the push'
+done
+for c in 'npm version' 'npm version --json' 'npm version patch --no-git-tag-version' 'npm run version patch' 'npm view x version' 'V=$(npm view x version)' 'npm version patch -w app' 'npm version # show' 'npm version patch --help' 'echo npm version patch' '# npm version patch'; do
+  ok "$c, then push" "$c$NL$P"
+done
+no 'a flag that only a comment names' "npm version patch # --no-git-tag-version$NL$P" 'npm version and the push'
+# em-run-step takes its text as data
+E='node "$EM/em-run-step.cjs"'
+ok 'an instruction that names a push' "$E resume lane-a \"Fix the git hook. Do not push a tag, then git push origin x later.\""
+ok 'the same with options before and after' "NF=1 node /p/bin/em-run-step.cjs start lane-a --prompt 'use git, never push a tag' --fresh"
+ok 'a plain \${NAME} in the path' 'node "${EM}/em-run-step.cjs" resume a "use git, never push a tag"'
+no 'an instruction, then an unreviewed push' "$E resume lane-a 'use git, push a tag' && git commit -m x && $P" 'cannot read'
+no 'a push in $( ) inside the instruction' "$E resume lane-a \"x \$($P)\"" 'cannot read'
+for c in "$E resume a 'don'\\''t stop' && $P && echo 'done'" "$E resume a \$'Don\\'t stop' && $P && echo 'done'" "$E resume a don\\'t; ssh h \"$P\"; echo 'x'" "node em-run-step.cjs # it's$NL$P${NL}echo 'x'" "$E resume a \"\$(echo \"it's\")\" && $P && echo 'done'" "$E resume a \"\${X:-\"it's\"}\" && $P && echo 'done'" "$E resume a \"\`echo \"it's\"\`\" && $P && echo 'done'"; do
+  no "a push behind quotes that pair wrongly: $c" "$c" 'cannot read'
+done
+for c in "$E resume a --check bash -c \"\$(echo \"it's\")\" && $P && echo 'done'" "cat <<!${NL}it's${NL}!${NL}echo ' ; node em-run-step.cjs resume a x ' && $P && echo ''" "node() { shift; eval \"\$@\"; }; node em-run-step.cjs \"$P\"" "node -r/x/em-run-step.cjs run.cjs '$P'" "node '-r/x/em-run-step.cjs' run.cjs '$P'" "$E resume a 'x'$NL ssh h '$P'"; do
+  no "not one plain call: $c" "$c" 'cannot read'
+done
+ok 'an instruction of several lines' "$E resume lane-a \"Use git.${NL}Do not push a tag; then stop && report.\""
+no 'another script with the same text' "node run.cjs 'git push origin fix-1'" 'cannot read'
+no 'the name only as an argument' "node run.cjs em-run-step.cjs 'git push origin fix-1'" 'cannot read'
+
 # --- 2. the other spellings of the PR commands: the branch has a second commit without a record ---
 echo y >> "$R/a.ts"; git -C "$R" commit -q -am b; H='has no passing review record'
 no 'gh pr create' 'gh pr create --draft --title x' "$H"
