@@ -87,7 +87,7 @@ no 'a push in $( ) inside the instruction' "$E resume lane-a \"x \$($P)\"" 'cann
 for c in "$E resume a 'don'\\''t stop' && $P && echo 'done'" "$E resume a \$'Don\\'t stop' && $P && echo 'done'" "$E resume a don\\'t; ssh h \"$P\"; echo 'x'" "node em-run-step.cjs # it's$NL$P${NL}echo 'x'" "$E resume a \"\$(echo \"it's\")\" && $P && echo 'done'" "$E resume a \"\${X:-\"it's\"}\" && $P && echo 'done'" "$E resume a \"\`echo \"it's\"\`\" && $P && echo 'done'"; do
   no "a push behind quotes that pair wrongly: $c" "$c" 'cannot read'
 done
-for c in "$E resume a --check bash -c \"\$(echo \"it's\")\" && $P && echo 'done'" "cat <<!${NL}it's${NL}!${NL}echo ' ; node em-run-step.cjs resume a x ' && $P && echo ''" "node() { shift; eval \"\$@\"; }; node em-run-step.cjs \"$P\"" "node -r/x/em-run-step.cjs run.cjs '$P'" "$E resume a 'x'$NL ssh h '$P'"; do
+for c in "$E resume a --check bash -c \"\$(echo \"it's\")\" && $P && echo 'done'" "cat <<!${NL}it's${NL}!${NL}echo ' ; node em-run-step.cjs resume a x ' && $P && echo ''" "node() { shift; eval \"\$@\"; }; node em-run-step.cjs \"$P\"" "node -r/x/em-run-step.cjs run.cjs '$P'" "node '-r/x/em-run-step.cjs' run.cjs '$P'" "$E resume a 'x'$NL ssh h '$P'"; do
   no "not one plain call: $c" "$c" 'cannot read'
 done
 ok 'an instruction of several lines' "$E resume lane-a \"Use git.${NL}Do not push a tag; then stop && report.\""

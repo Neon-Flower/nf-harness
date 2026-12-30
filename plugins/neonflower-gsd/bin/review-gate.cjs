@@ -288,7 +288,7 @@ function npmCommits(t, i) {
 // em-run-step hands its text to a lane as an instruction and never runs it (2026-12-29: "push a tag" in that text was refused).
 // Only when the whole command is this one call: plain words and quotes without escapes or substitutions, no separator, no heredoc.
 const DQ = String.raw`"(?:[^"\\${'`'}$]|\$(?=\w)|\$\{\w+\})*"`, WORD = String.raw`(?:[\w@%+=:,./~-]|\$(?=\w)|\$\{\w+\}|'[^']*'|${DQ})+`;
-const EM_CALL = new RegExp(String.raw`^\s*(?:[A-Za-z_]\w*=(?:${WORD})?[ \t]+)*node[ \t]+(?=["']?(?!-)(?:\S*\/)?em-run-step\.cjs["']?[ \t])${WORD}(?:[ \t]+${WORD})*\s*$`);
+const EM_CALL = new RegExp(String.raw`^\s*(?:[A-Za-z_]\w*=(?:${WORD})?[ \t]+)*node[ \t]+(?!["']*-)(?=["']?(?:\S*\/)?em-run-step\.cjs["']?[ \t])${WORD}(?:[ \t]+${WORD})*\s*$`);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 const DATA = new Set(['cat', 'tee', 'git', 'gh', 'head', 'tail', 'sed', 'awk', 'grep', 'wc', 'jq', 'read', 'mapfile', 'sort', 'uniq', 'diff', 'base64', 'printf', 'echo']);
 // Something that runs the text it is given: `… | bash`, or bash, source, . and eval in front of $( ), <( ) or a backtick.
