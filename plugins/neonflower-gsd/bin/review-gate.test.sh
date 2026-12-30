@@ -9,7 +9,7 @@ git init -q -b main "$R" && mkdir -p "$R/.planning" && echo '{}' > "$R/.planning
 git -C "$R" add -A && git -C "$R" commit -q -m init && git -C "$R" remote add origin "$O" && git -C "$R" push -q origin main && git -C "$R" fetch -q origin
 add() { mkdir -p "$R/$(dirname "$1")"; echo x >> "$R/$1"; git -C "$R" add -A && git -C "$R" commit -q -m "feat: $1"; }
 # hook verdict for a Bash command run in $2 (default the repo): prints a deny JSON or nothing
-hook() { node -e 'process.stdout.write(JSON.stringify({tool_name:"Bash",cwd:process.argv[2],tool_input:{command:process.argv[1]}}))' "$1" "${2:-$R}" | node "$G"; }
+hook() { node -e 'process.stdout.write(JSON.stringify({tool_name:"Bash",cwd:process.argv[2],tool_input:{command:process.argv[1]}}))' "$1" "${2:-$R}" | node "$G" 2>/dev/null; }
 denied() { hook "$@" | grep -q '"deny"'; }
 rec() { (cd "$R" && node "$G" "$@" >/dev/null 2>&1); }
 # one clean code round and one clean final security review of the whole change, then the record
@@ -381,7 +381,9 @@ rec record && fail "a loop of 6 fix rounds before new work still needs --owner-a
 git -C "$R" switch -q -c docs-cfg main; add .planning/workstreams/w/state.json; rec docs-only || fail "state.json alone is docs-only"
 add .planning/workstreams/w/CONFIG.json; rec docs-only && fail "a config.json in any case is not docs-only"
 denied "not json at all" && fail "garbage passes"
-echo 'garbage{' | node "$G" | grep -q deny && fail "garbage stdin passes"
+# input that the gate cannot read is refused (with "onFailure": "block" in hooks.json a gate that does not answer is refused too)
+for bad in '' 'garbage{' 'null' '{}' '{"tool_input":{}}' '{"tool_input":{"command":["ls"]}}'; do printf '%s' "$bad" | node "$G" 2>/dev/null | grep -q deny || fail "unreadable input must be refused: $bad"; done
+node -e 'const g=require(process.argv[1]).hooks.PreToolUse.flatMap((m)=>m.hooks); process.exit(g.length && g.every((h)=>h.onFailure==="block") ? 0 : 1)' "$(dirname "$G")/../hooks/hooks.json" || fail "a hook that refuses must block when it fails"
 # 11. a push inside a substitution, or text that a shell runs, is no prose (2026-12-24: echo "$(git push …)" passed)
 git -C "$R" switch -q fix-1
 P='git push origin fix-1'; NL=$'\n'

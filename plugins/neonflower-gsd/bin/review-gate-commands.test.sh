@@ -13,7 +13,7 @@ git -C "$R" switch -q -c fix-1 && echo x > "$R/a.ts" && git -C "$R" add -A && gi
 git init -q -b main "$N" && git -C "$N" commit -q --allow-empty -m init
 git -C "$R" config alias.ci commit; git -C "$R" config alias.cc ci; git -C "$R" config alias.save '!git add -A && git commit -m wip'; git -C "$R" config alias.st status
 
-hook() { node -e 'process.stdout.write(JSON.stringify({tool_name:"Bash",cwd:process.argv[2],tool_input:{command:process.argv[1]}}))' "$1" "${2:-$R}" | node "$G"; }
+hook() { node -e 'process.stdout.write(JSON.stringify({tool_name:"Bash",cwd:process.argv[2],tool_input:{command:process.argv[1]}}))' "$1" "${2:-$R}" | node "$G" 2>/dev/null; }
 no() { local o; o="$(hook "$2" "${4:-$R}")"; grep -q '"deny"' <<< "$o" && grep -q -- "${3:-}" <<< "$o" || { echo "FAIL must be refused: $1: ${o:0:200}"; bad=1; }; }
 ok() { local o; o="$(hook "$2" "${3:-$R}")"; [ -z "$o" ] || { echo "FAIL must pass: $1: ${o:0:200}"; bad=1; }; }
 P='git push origin fix-1'; M='in one command'
