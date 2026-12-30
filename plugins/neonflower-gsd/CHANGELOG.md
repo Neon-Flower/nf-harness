@@ -5,6 +5,7 @@
 - Joins the open pull requests #7, #10, #14, #15, #16 and #17.
 - `docs_paths` may be a JSON array or a comma-separated string (#7).
 - Scan workflows: the tools are installed outside the checkout, two actions are raised, the gitleaks settings come from the default branch of the calling repo (#10, #16).
+- For repos that call the scan workflows: the weekly job fails when zizmor wrote no valid report, and a new entry in `.gitleaks.toml` or `.gitleaksignore` works after its own PR is merged. `extend.path` is not supported.
 
 ## 0.22.9
 
