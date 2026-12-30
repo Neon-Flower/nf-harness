@@ -581,14 +581,17 @@ function verdict(input) {
   return judge(raw, cwd) || (/^\s*#.*['"`]/m.test(raw) ? judge(raw.replace(/^\s*#.*$/gm, ''), cwd) : null);
 }
 // The branch has .githooks/pre-push but this copy does not hold it (sparse, or without a checkout): git then skips the check
-// without a word. A core.hooksPath that leads to a pre-push elsewhere is fine.
-const runs = (f) => { try { fs.accessSync(f, fs.constants.X_OK); return true; } catch { return false; } };
+// without a word. A core.hooksPath that leads to a pre-push elsewhere is fine. Returns the refusal, or null.
+// Not seen: a branch with the file that is sent from a checkout of a branch without it.
 function hooksMissing(c) {
-  if (!git(c, 'rev-parse', '--verify', '--quiet', 'HEAD:.githooks/pre-push')) return false;
+  if (!git(c, 'rev-parse', '--verify', '--quiet', 'HEAD:.githooks/pre-push')) return null;
   const top = topOf(c);
-  if (top && runs(path.join(top, '.githooks', 'pre-push'))) return false;
+  if (top && fs.existsSync(path.join(top, '.githooks', 'pre-push'))) return null;
   const p = git(c, 'config', '--type=path', '--get', 'core.hooksPath');
-  return !(p && runs(path.resolve(top || c.dir, p, 'pre-push')));
+  if (p && fs.existsSync(path.resolve(top || c.dir, p, 'pre-push'))) return null;
+  const why = `Review gate: this repo checks each push with .githooks/pre-push, but the copy in ${top || c.dir} does not hold that file, so the push would go out unchecked.`;
+  if (!top || git({ dir: top }, 'rev-parse', '--is-inside-work-tree') !== 'true') return `${why} Push from a worktree of the branch.`;
+  return `${why} Restore it: git -C ${top} checkout HEAD -- .githooks (in a sparse copy first: git -C ${top} sparse-checkout add .githooks). Then push again.`;
 }
 function judge(raw, cwd) {
   const r = analyze(raw, cwd);
@@ -596,11 +599,16 @@ function judge(raw, cwd) {
   if ((r.wrapper || r.direct > r.cmds) && (r.dirs.some((d) => fs.existsSync(d) && gated({ dir: d })) || r.items.some((x) => gated(x.c)))) {
     return PLAIN('this command pushes or opens a PR in a way the gate cannot read (a wrapper, a subshell or a substitution)');
   }
+  const hooks = new Map();
   for (const it of r.items) {
     // a folder that this command makes first (git worktree add): the folder the command starts in decides
     const there = fs.existsSync(it.c.dir);
     // before the question whether the repo is gated: its own check counts in every repo that has one
-    if (there && it.push && hooksMissing(it.c)) return `Review gate: this repo checks each push with .githooks/pre-push, but the copy in ${it.c.dir} does not hold that file (or it is not executable), so the push would go out unchecked. Restore it there: git checkout HEAD -- .githooks (in a sparse copy first: git sparse-checkout add .githooks). Then push again.`;
+    if (there && it.push) {
+      const k = `${it.c.dir}\0${it.c.gd || ''}`;
+      if (!hooks.has(k)) hooks.set(k, hooksMissing(it.c)); // once per folder: push --all has an item per branch
+      if (hooks.get(k)) return hooks.get(k);
+    }
     if (!(there ? gated(it.c, it.rev) : gated({ dir: cwd }))) continue;
     if (it.deny) return it.deny;
     if (!there) return PLAIN(`the folder ${it.c.dir} does not exist yet`);

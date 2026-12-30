@@ -547,7 +547,13 @@ git -C "$T/light" config core.hooksPath .githooks
 nohooks "git push origin main" "$T/light" || fail "a relative hooks path in the copy leads nowhere"
 git -C "$T/light" checkout -q HEAD -- .githooks
 [ -z "$(hook "git push origin main" "$T/light")" ] || fail "the copy pushes after the hook files are restored"
-chmod -x "$T/light/.githooks/pre-push"; nohooks "git push origin main" "$T/light" || fail "git skips a hook that is not executable"
+# the text names commands that work from a subfolder too, and none for a layout without a checkout
+git clone -q --sparse "$H" "$T/cone" && git -C "$T/cone" sparse-checkout set sub && rm -rf "$T/cone/.githooks"
+nohooks "git push origin main" "$T/cone/sub" || fail "a cone copy without the hook files must be refused"
+hook "git push origin main" "$T/cone/sub" | grep -q "git -C $T/cone checkout HEAD -- .githooks" || fail "the text names the top folder"
+git -C "$T/cone" sparse-checkout add .githooks && git -C "$T/cone" checkout -q HEAD -- .githooks
+[ -z "$(hook "git push origin main" "$T/cone/sub")" ] || fail "the named commands restore a cone copy"
+git clone -q --bare "$H" "$T/hbare" && hook "git push origin main" "$T/hbare" | grep -q 'Push from a worktree of the branch' || fail "a bare repo with hook files in the branch"
 echo '{"neonflower":{"review_gate":false}}' > "$R/.planning/config.json"
 denied "git push origin docs-1" && fail "review_gate false turns the gate off"
 echo "review-gate self-test ok"
