@@ -315,7 +315,8 @@ const READS = new Set(['cat', 'tee', 'git', 'gh', 'head', 'tail', 'grep', 'egrep
 const SYNTAX = /^(?:(?:bash|sh|zsh|dash|ksh)\s+-n|node\s+(?:--check|-c))\s/; // reads a script, does not run it
 const KEYWORD = /^(?:(?:if|then|elif|else|do|while|until|time|coproc|!)\s+)+/;
 const parts = (cmd) => cmd.split(/[<>$]\(|&&|\|\||[;&|\n(){}`]/).map((x) => x.trim().replace(KEYWORD, '')).filter(Boolean);
-const noTargets = (x) => x.replace(/\d{0,3}>&\d+|&?\d{0,3}>[>|]?\s*[^\s;&|<>()]+/g, ' ');
+// a target stands on the same line: echo '==>' does not take the next line
+const noTargets = (x) => x.replace(/\d{0,3}>&\d+|&?\d{0,3}>[>|]?[ \t]*[^\s;&|<>()]+/g, ' ');
 // The rest of a command with a Python text body: only plain reading commands, no prefix (nohup, env, VAR=x cmd), no second Python.
 const LOOKS = new Set(['cat', 'head', 'tail', 'grep', 'wc', 'ls', 'echo', 'printf', 'cd', 'pwd', 'mkdir', 'diff', 'cmp', 'true', 'test', '[', 'stat', 'shellcheck']);
 const LOOKS_GIT = /^git\s+(?:status|diff|log|show|add|rev-parse|ls-files)(?:\s|$)/;

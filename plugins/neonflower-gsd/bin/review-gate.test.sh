@@ -496,6 +496,9 @@ git commit -m x
 GIT_PAGER=./t.sh git log
 PATH=.; cat x
 EOF
+for r in "echo '==>'${NL}bash t.sh" "echo 'run -->'${NL}./t.sh" "true # ok >${NL}./t.sh"; do
+  no "python writes, a line ends in >, then a run" "$W${NL}$r"; no "cat writes, a line ends in >, then a run" "$C${NL}$r"
+done
 no 'a second python that runs the file' "$W${NL}python3 - <<'EOF2'${NL}import subprocess; subprocess.run(['bash', 't.sh'])${NL}EOF2"
 no 'python output into python' "python3 - <<'EOF' | python3${NL}print('$P')${NL}EOF"
 for r in 'F=./t.sh; nohup $F' 'timeout $T ./t.sh' 'sudo -n ./t.sh'; do no "cat writes, then $r" "$C${NL}$r"; done
