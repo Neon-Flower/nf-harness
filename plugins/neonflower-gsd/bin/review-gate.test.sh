@@ -446,6 +446,7 @@ for e in "echo '==>'" "echo '<--' '<'" 'true # ok >'; do
   no "a push after '$e'" "$e${NL}$P"
   ok "a reviewed push after '$e'" "$e${NL}git push origin rev-1"
 done
+for e in $'\f' $'\v' $'\u00a0'; do no 'a push behind a target with an odd space' "git >${e}f push origin fix-1"; done
 ok 'a reviewed push with redirections' "git push origin rev-1 > /dev/null 2>&1 < /dev/null"
 # a call right after a written line break or tab in a program text is a call: \b sees one word there ("ngit")
 for q in "$P" 'gh pr create --draft' 'gh pr ready'; do for e in '\n' '\t' '\r\n'; do

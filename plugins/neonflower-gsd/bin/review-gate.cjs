@@ -319,7 +319,7 @@ const SYNTAX = /^(?:(?:bash|sh|zsh|dash|ksh)\s+-n|node\s+(?:--check|-c))\s/; // 
 const KEYWORD = /^(?:(?:if|then|elif|else|do|while|until|time|coproc|!)\s+)+/;
 const parts = (cmd) => cmd.split(/[<>$]\(|&&|\|\||[;&|\n(){}`]/).map((x) => x.trim().replace(KEYWORD, '')).filter(Boolean);
 // a target stands on the same line: echo '==>' does not take the next line
-const noTargets = (x) => x.replace(/\d{0,3}>&\d+|&?\d{0,3}>[>|]?[ \t]*[^\s;&|<>()]+/g, ' ');
+const noTargets = (x) => x.replace(/\d{0,3}>&\d+|&?\d{0,3}>[>|]?[^\S\n]*[^\s;&|<>()]+/g, ' ');
 // The rest of a command with a Python text body: only plain reading commands, no prefix (nohup, env, VAR=x cmd), no second Python.
 const LOOKS = new Set(['cat', 'head', 'tail', 'grep', 'wc', 'ls', 'echo', 'printf', 'cd', 'pwd', 'mkdir', 'diff', 'cmp', 'true', 'test', '[', 'stat', 'shellcheck']);
 const LOOKS_GIT = /^git\s+(?:status|diff|log|show|add|rev-parse|ls-files)(?:\s|$)/;
@@ -617,7 +617,7 @@ function analyze(text, cwd, depth = 0) {
   }
 
   while (/\$\([^()]*\)/.test(s)) s = s.replace(/\$\([^()]*\)/g, '$SUB');
-  s = s.replace(/`[^`]*`/g, '$SUB').replace(/\d*>&\d+|&>>?[ \t]*\S+|\d*>>?[ \t]*\S+|(?<!<)<(?!<)[ \t]*\S+/g, ' '); // redirections are not arguments; a target stands on the same line
+  s = s.replace(/`[^`]*`/g, '$SUB').replace(/\d*>&\d+|&>>?[^\S\n]*\S+|\d*>>?[^\S\n]*\S+|(?<!<)<(?!<)[^\S\n]*\S+/g, ' '); // redirections are not arguments; a target stands on the same line
   let dir = cwd; let gd;
   // after a git command that moves the branch, the commit the gate can read is not the one that is sent
   const send = (items) => res.items.push(...items.map((x) => (res.moves ? { ...x, deny: MOVED(res.moves) } : x)));
