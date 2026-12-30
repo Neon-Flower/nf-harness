@@ -315,12 +315,18 @@ const READS = new Set(['cat', 'tee', 'git', 'gh', 'head', 'tail', 'grep', 'egrep
 const SYNTAX = /^(?:(?:bash|sh|zsh|dash|ksh)\s+-n|node\s+(?:--check|-c))\s/; // reads a script, does not run it
 const KEYWORD = /^(?:(?:if|then|elif|else|do|while|until|time|coproc|!)\s+)+/;
 const parts = (cmd) => cmd.split(/[<>$]\(|&&|\|\||[;&|\n(){}`]/).map((x) => x.trim().replace(KEYWORD, '')).filter(Boolean);
-const noTargets = (x) => x.replace(/\d*>&\d+|&?\d*>[>|]?\s*[^\s;&|<>()]+/g, ' ');
-// The rest of a command with a Python text body: only commands that read, so nothing there can run what the body writes or prints.
-const onlyReads = (cmd) => parts(noTargets(cmd.replace(/["']/g, ''))).every((x) => {
-  const t = tokens(x); const w = t[cmdStart(t, {})]; // the whole word: ./cat is a file, not cat
-  return w === undefined || READS.has(w) || SYNTAX.test(x) || /^python[\d.]*(\s+-[IBSEsuq]*)*$/.test(x);
-});
+const noTargets = (x) => x.replace(/\d{0,3}>&\d+|&?\d{0,3}>[>|]?\s*[^\s;&|<>()]+/g, ' ');
+// The rest of a command with a Python text body: only plain reading commands, no prefix (nohup, env, VAR=x cmd), no second Python.
+const LOOKS = new Set(['cat', 'head', 'tail', 'grep', 'wc', 'ls', 'echo', 'printf', 'cd', 'pwd', 'mkdir', 'diff', 'cmp', 'true', 'test', '[', 'stat', 'shellcheck']);
+const LOOKS_GIT = /^git\s+(?:status|diff|log|show|add|rev-parse|ls-files)(?:\s|$)/;
+const SETS = /^(?!PATH=|BASH_ENV=|ENV=|LD_|GIT_)[A-Za-z_]\w*=\S*$/;
+function onlyReads(cmd) {
+  let py = 0;
+  return parts(noTargets(cmd.replace(/["']/g, ''))).every((x) => {
+    if (/^python[\d.]*(\s+-[IBSEsuq]*)*$/.test(x)) return ++py === 1;
+    return LOOKS.has(x.split(/\s/)[0]) || LOOKS_GIT.test(x) || SYNTAX.test(x) || SETS.test(x);
+  });
+}
 // Does the command (without heredoc bodies) run the file that a body was written to? openers: the lines with such a body.
 const PAGE = /\.(md|txt|json|html|ya?ml|csv|css)$/i; // run only when a shell is told to
 function runsWritten(cmd, openers) {
@@ -334,15 +340,15 @@ function runsWritten(cmd, openers) {
   const segs = parts(noTargets(plain(cmd))); const hit = (x) => names.has(path.basename(x));
   for (const x of segs) {
     const t = tokens(x); const m = /^(\w+)=(.+)$/.exec(t.length === 1 ? t[0] : '');
+    if (m && names.has(`$${m[1]}`)) add(m[2]);
     if (m && hit(m[2])) names.add(`$${m[1]}`).add(`\${${m[1]}}`);
     if (/^(cp|mv|ln|install)$/.test(t[0]) && t.some(hit)) t.slice(1).forEach(add);
   }
   const all = [...names]; const script = all.some((n) => !PAGE.test(n)); const named = segs.some((x) => tokens(x).some(hit));
-  const unknown = all.some((n) => n.startsWith('$')); // written to a name in a variable: any script may be that file
   const runs = (x) => {
     if (SYNTAX.test(x)) return false;
     const t = tokens(x); const i = cmdStart(t, {}); const w = word(t, i);
-    if (!w) return false;
+    if (!w || /^\d/.test(w)) return t.some((y) => !/^\w+=/.test(y) && hit(y)); // a prefix took the name: nohup $F, timeout -s KILL 60 ./x
     if (hit(t[i])) return true;
     if (READS.has(w)) return false;
     const shell = SHELLS.has(w) || w === 'source' || w === '.';
@@ -353,13 +359,13 @@ function runsWritten(cmd, openers) {
         k += /^[-+]o$/.test(t[k]) ? 2 : 1;
       }
       if (k >= t.length) return shell && named; // it reads its commands from a pipe
-      return hit(t[k]) || (shell && (unknown || (script && /[$*?[]/.test(path.basename(t[k])))));
+      return hit(t[k]) || (shell && script && /[$*?[]/.test(path.basename(t[k])));
     }
-    // any other program may start the file it is given; xargs, ssh and eval also run what a pipe gives them
+    // programs that start the file they are given; the first group also runs what a pipe gives it
     const rest = t.slice(i + 1);
     if (rest.some((y) => READS.has(y))) return false;
-    if (/^(xargs|parallel|ssh|eval|docker|su)$/.test(w)) return named;
-    return rest.some((y) => hit(y) && (!PAGE.test(y) || rest.some((z) => SHELLS.has(z))));
+    if (/^(xargs|parallel|ssh|eval|docker|su|at)$/.test(w)) return named;
+    return /^(find|setsid|flock|watch|strace|script|tmux|screen|npx|bunx|bun|deno|tsx|uv|make|bats|fish|doas|chroot|stdbuf|ionice|taskset)$/.test(w) && rest.some((y) => hit(y) && (!PAGE.test(y) || rest.some((z) => SHELLS.has(z))));
   };
   return segs.some(runs);
 }

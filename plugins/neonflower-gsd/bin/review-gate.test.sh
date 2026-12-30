@@ -484,6 +484,23 @@ no 'a push after a python body' "$W${NL}$P"
 for r in 'timeout 60 bash' 'sudo -u bob bash' 'ssh h' 'docker exec -i c sh' 'xargs -I{} sh -c "{}"' 'while read -r c; do $c; done' 'parallel' './cat'; do
   no "python output into $r" "python3 - <<'EOF' | $r${NL}print('$P')${NL}EOF"
 done
+i=0; while IFS= read -r l; do i=$((i+1)); no "after a python body: $l" "$W${NL}$l"; done <<'EOF'
+F=./t.sh; nohup $F
+timeout $T ./t.sh
+sudo -n ./t.sh
+command -p ./t.sh
+git rebase -x ./t.sh HEAD~1
+git bisect run ./t.sh
+git -c core.pager=./t.sh log
+git commit -m x
+GIT_PAGER=./t.sh git log
+PATH=.; cat x
+EOF
+no 'a second python that runs the file' "$W${NL}python3 - <<'EOF2'${NL}import subprocess; subprocess.run(['bash', 't.sh'])${NL}EOF2"
+no 'python output into python' "python3 - <<'EOF' | python3${NL}print('$P')${NL}EOF"
+for r in 'F=./t.sh; nohup $F' 'timeout $T ./t.sh' 'sudo -n ./t.sh'; do no "cat writes, then $r" "$C${NL}$r"; done
+ok 'a message file, used by a commit and then edited' "cat > /tmp/msg <<'EOF'${NL}fix: $P${NL}EOF${NL}git commit -F /tmp/msg; sed -n 1p /tmp/msg; scp /tmp/msg h:; unlink /tmp/msg"
+ok 'a file named by a variable, then another script' "cat > \"\$F\" <<'EOF'${NL}$P${NL}EOF${NL}git commit -F \"\$F\"; bash run.sh"
 for b in python3\ - cat; do
   no "$b in a group, piped" "{ $b <<'EOF'${NL}print('$P')${NL}EOF${NL}} | bash"
   no "$b with the shell on the next line" "$b <<'EOF' |${NL}print('$P')${NL}EOF${NL}bash"
@@ -601,7 +618,7 @@ git -C "$T/light" checkout -q HEAD -- .githooks
 # the text names commands that work from a subfolder too, and none for a layout without a checkout
 git clone -q --sparse "$H" "$T/cone" && git -C "$T/cone" sparse-checkout set sub && rm -rf "$T/cone/.githooks"
 nohooks "git push origin main" "$T/cone/sub" || fail "a cone copy without the hook files must be refused"
-hook "git push origin main" "$T/cone/sub" | grep -q "git -C $T/cone checkout HEAD -- .githooks" || fail "the text names the top folder"
+hook "git push origin main" "$T/cone/sub" | grep -q "git -C '$T/cone' checkout HEAD -- .githooks" || fail "the text names the top folder"
 git -C "$T/cone" sparse-checkout add .githooks && git -C "$T/cone" checkout -q HEAD -- .githooks
 [ -z "$(hook "git push origin main" "$T/cone/sub")" ] || fail "the named commands restore a cone copy"
 git clone -q --bare "$H" "$T/hbare" && hook "git push origin main" "$T/hbare" | grep -q 'Push from a worktree of the branch' || fail "a bare repo with hook files in the branch"
