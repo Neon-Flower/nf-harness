@@ -466,6 +466,18 @@ C="cat > d/t.sh <<'EOF'${NL}$P${NL}EOF"
 ok 'a python body that only writes text' "$W"
 ok 'the same with a folder in a variable' "T=/x; cd \$T/pg && $W"
 ok 'text that names import and os.system' "python3 - <<'EOF'${NL}open('t.py','w').write('''import os; os.system(\"$P\")''')${NL}EOF"
+# text for git's own files is not only text
+for f in .git/config .git/hooks/pre-commit /x/.git/config repo.git/config .githooks/pre-commit '~/.gitconfig' /etc/gitconfig '~/.config/git/config'; do
+  no "a python block that names $f" "python3 - <<'EOF'${NL}open('$f','a').write('$P')${NL}EOF${NL}git diff"
+done
+no 'a python block that joins the path' "python3 - <<'EOF'${NL}from pathlib import Path${NL}(Path('.git') / 'config').write_text('$P')${NL}EOF"
+no 'a python block in the .git folder' "cd .git && python3 - <<'EOF'${NL}open('config','a').write('$P')${NL}EOF"
+for f in .gitignore .github/workflows/a.yml .gitattributes docs/a.md; do ok "a python block that writes $f" "python3 - <<'EOF'${NL}open('$f','a').write('$P')${NL}EOF${NL}git diff"; done
+# git stash push sends nothing
+S='git -C ~/x stash push -m "old" a.json'
+ok 'a python block that writes a page about git stash push' "python3 -I - <<'EOF'${NL}import json, os${NL}json.dump({'steps': ['Run: $S']}, open('a.tmp', 'w')); os.rename('a.tmp', 'a.json')${NL}EOF"
+no 'git stash push and then a push in a program' "python3 - <<'EOF'${NL}import os; os.system('git stash push -m x; $P')${NL}EOF"
+no 'a push in a folder that is named stash' "python3 - <<'EOF'${NL}import os; os.system('git -C stash push origin fix-1')${NL}EOF"
 ok 'commands that only read after it' "$W${NL}bash -n t.sh && git diff --stat | cat; shellcheck t.sh"
 ok 'cat, then harmless commands' "$C${NL}bash -n d/t.sh; bash post.sh d/t.sh; bash other.sh \"\$X\" | tee \"\$LOG\"; cat d/t.sh | xargs echo; bash -c 'wc -l d/t.sh'"
 ok 'a commit message, then a script with a log' "git commit -F - <<'EOF'${NL}fix: $P${NL}EOF${NL}bash run.sh > \"\$LOG\" 2>&1"

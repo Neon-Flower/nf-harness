@@ -276,7 +276,9 @@ const API_WRITE = /(?:^|\s)(?:-[fF]|--(?:raw-)?field\b|--input\b|(?:-X|--method)
 const API_PULLS = /\/pulls\/?(?![\w/-])/;
 const API_MUTATION = /\b(?:createPullRequest|markPullRequestReadyForReview)\b/;
 const API_GET = /(?:-X|--method)[\s=]*["']?GET\b/i;
-const pushy = (s) => PUSHY.test(s) || (HAS_GH.test(s) && (API_MUTATION.test(s) || (API_PULLS.test(s) && API_WRITE.test(s))));
+// git stash push sends nothing: only that one word is left out, so a push next to it still counts. (git -C stash push is a push.)
+const STASH = new RegExp(String.raw`(${GIT}(?:[ \t]+-C[ \t]+[\w@%+=:,./~-]+)*[ \t]+stash[ \t]+)push\b`, 'g');
+const pushy = (s) => PUSHY.test(s.replace(STASH, '$1')) || (HAS_GH.test(s) && (API_MUTATION.test(s) || (API_PULLS.test(s) && API_WRITE.test(s))));
 // git commands that move a branch or HEAD: a push after one of them in the same command sends a commit the gate never saw.
 const MOVES = new Set(['commit', 'merge', 'switch', 'checkout', 'reset', 'rebase', 'cherry-pick', 'revert', 'pull', 'am', 'update-ref']);
 // npm version <new> commits and tags. Without a new version it only prints; --no-git-tag-version leaves git alone.
@@ -306,8 +308,10 @@ const RUNS_NEXT = new RegExp(String.raw`(?:^|[\s;&|({])(?:${RUNNER}|eval|source|
 const PY_LIBS = 're|json|pathlib|textwrap|string|datetime|collections|itertools|math|hashlib|difflib|csv|html|glob';
 const PY_IMPORT = new RegExp(String.raw`^[ \t]*(?:from[ \t]+(?:${PY_LIBS})[ \t]+import[ \t]+\w+(?:[ \t]*,[ \t]*\w+)*|import[ \t]+(?:${PY_LIBS})(?:[ \t]*,[ \t]*(?:${PY_LIBS}))*)[ \t]*$`, 'gm');
 const PY_STRING = /#[^\n]*|(?<!\w)([a-zA-Z]{0,2})('''(?:\\[^]|[^\\])*?'''|"""(?:\\[^]|[^\\])*?"""|'(?:\\[^]|[^'\\\n])*'|"(?:\\[^]|[^"\\\n])*")/g;
+// git's own files (.git, .githooks, a git config file): git reads them itself, so text for them is not only text. Not .gitignore, .github or repo.git.
+const GIT_OWN = /(?<![\w.-])\.git(?:hooks|config)?(?![\w-])|\.git[\\/]|\bgitconfig\b|\bgit\/config\b/i;
 function pyTextOnly(body) {
-  if (body.length > 200000) return false;
+  if (body.length > 200000 || GIT_OWN.test(body)) return false;
   // strings are data, but an f-string holds code; what is left must not reach a way to run something
   const code = body.replace(PY_STRING, (m, p, q) => (p && /f/i.test(p) ? ` ${q.replace(/^['"]+|['"]+$/g, '')} ` : ' 0 ')).replace(PY_IMPORT, '');
   return !/['"\\]|[^\x00-\x7f]|__|\b(?:import|os|sys|exec\w*|eval|getattr|attrgetter|methodcaller|vars|globals|locals|builtins|modules|subprocess|popen|system|spawn\w*|loader|codecs|io|get_field|formatter)\b/i.test(code);
@@ -402,7 +406,7 @@ function heredocs(s, depth = 0) {
     }
   }
   const rest = out.join('\n');
-  if (ends.some((e) => e.py && e.pushy) || (written && !onlyReads(rest))) wrapper = true; // a body without its end mark is not read
+  if (ends.some((e) => e.py && e.pushy) || (written && (GIT_OWN.test(rest) || !onlyReads(rest)))) wrapper = true; // a body without its end mark is not read
   if (held.length && (rest.search(PIPED) >= 0 || runsWritten(rest, held))) wrapper = true;
   // `git \` + line break + `push` is one line. Not after a #: a comment does not continue, joining would hide the next line.
   const text = out.join('\n').replace(/\\([^])/g, (m, c, at, all) => (c === '\n' && !all.slice(all.lastIndexOf('\n', at) + 1, at).includes('#') ? '' : m));

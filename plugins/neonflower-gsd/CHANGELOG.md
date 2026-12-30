@@ -7,6 +7,8 @@
 - So: write the file in one command and run it in the next.
 - Review gate: a push or a PR command right after a written line break or tab (`\n`, `\r`, `\t`) in a program text is seen. Until now `'cd x\ngit push'` passed in a Python block, in `python -c` and in `printf … | bash`.
 - Review gate: a line that ends in `>` or `<` (`echo '==>'`) no longer hides the first word of the next line.
+- Review gate: a Python text block for git's own files (`.git`, `.githooks`, a git config file) is not text only.
+- Review gate: `git stash push` is no push.
 
 ## 0.22.12
 
