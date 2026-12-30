@@ -81,9 +81,10 @@ no 'a flag that only a comment names' "npm version patch # --no-git-tag-version$
 E='node "$EM/em-run-step.cjs"'
 ok 'an instruction that names a push' "$E resume lane-a \"Fix the git hook. Do not push a tag, then git push origin x later.\""
 ok 'the same with options before and after' "NF=1 node /p/bin/em-run-step.cjs start lane-a --prompt 'use git, never push a tag' --fresh"
+ok 'a plain \${NAME} in the path' 'node "${EM}/em-run-step.cjs" resume a "use git, never push a tag"'
 no 'an instruction, then an unreviewed push' "$E resume lane-a 'use git, push a tag' && git commit -m x && $P" "$M"
 no 'a push in $( ) inside the instruction' "$E resume lane-a \"x \$($P)\"" 'cannot read'
-for c in "$E resume a 'don'\\''t stop' && $P && echo 'done'" "$E resume a \$'Don\\'t stop' && $P && echo 'done'" "$E resume a don\\'t; ssh h \"$P\"; echo 'x'" "node em-run-step.cjs # it's$NL$P${NL}echo 'x'"; do
+for c in "$E resume a 'don'\\''t stop' && $P && echo 'done'" "$E resume a \$'Don\\'t stop' && $P && echo 'done'" "$E resume a don\\'t; ssh h \"$P\"; echo 'x'" "node em-run-step.cjs # it's$NL$P${NL}echo 'x'" "$E resume a \"\$(echo \"it's\")\" && $P && echo 'done'" "$E resume a \"\${X:-\"it's\"}\" && $P && echo 'done'" "$E resume a \"\`echo \"it's\"\`\" && $P && echo 'done'"; do
   no "a push behind quotes that pair wrongly: $c" "$c" 'cannot read'
 done
 no 'another script with the same text' "node run.cjs 'git push origin fix-1'" 'cannot read'

@@ -514,8 +514,10 @@ function analyze(text, cwd, depth = 0) {
     if (!pushy(m[0])) continue;
     const t = tokens(unquote(pre.slice(0, m.index)).split(/&&|\|\||[;&|\n(]/).pop());
     const i = cmdStart(t, {}), w = word(t, i);
-    // a \' or $' or a comment before it can pair the quotes wrongly, then this "text" may be real commands: no exemption
-    const data = w === 'node' && EM_STEP.test(t[i + 1] || '') && !/[\\#]|\$'/.test(unquote(pre.slice(0, m.index)));
+    // Anything before it that can pair the quotes wrongly (escapes, comments, $'…', substitutions, ${x:-…}): then this "text"
+    // may be real commands, so no exemption. A plain ${NAME} is fine.
+    const before = pre.slice(0, m.index);
+    const data = w === 'node' && EM_STEP.test(t[i + 1] || '') && !/[\\`]|\$['(]|\$\{(?!\w+\})/.test(before) && !unquote(before).includes('#');
     if (!HARMLESS.has(w) && !data) res.wrapper = true;
   }
   let s = unquote(pre);
