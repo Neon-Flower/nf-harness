@@ -5,6 +5,13 @@
 - The two `plan:post` gates (discovery says do not proceed, gap budget) work with GSD core 1.24.0 and 1.26.0. Since 1.25.0 GSD refuses a gate command that names the old phase folder placeholder, and `onError: skip` turned that error into a pass: both gates stopped blocking. They read `GSD_GATE_PHASE_DIR` now. GSD 1.24 does not set it, so there they read the folder from the arguments of the calling GSD process. The plugin and GSD core can be updated in any order.
 - Both gates block with a clear message when the phase folder was not passed or does not exist. They passed before.
 - `bin/plan-gates.test.sh` runs both gates on both GSD versions, each in its own trial HOME.
+## 0.22.8
+
+Review gate:
+
+- A push, `gh pr create` or `gh pr ready` is refused when a git command that moves the branch stands before it in the same command (commit, merge, switch, checkout, reset, rebase, cherry-pick, revert, pull, am, `branch -f`, `fetch <src>:<branch>`, `gh pr checkout`; also through an alias, a wrapper, in `bash -c`, a group or an `if`). The gate runs before the command, so it checked the old commit. Commit first, then push in the next command. A push first and a `git switch` after it still passes.
+- The other spellings of the PR commands are gated: `gh pr new`, flags before the words (`gh -R o/r pr create`, `gh pr -R o/r ready`), and `gh api` calls that open a PR or mark it ready (a write to `…/pulls`, the GraphQL mutations). Reading PRs with `gh api` passes.
+- A push from a folder that the same command makes first (`git worktree add`) is refused, and an apostrophe in a comment line no longer hides the commands after it.
 
 ## 0.22.6
 

@@ -29,7 +29,7 @@ review || fail "record must succeed on a clean tree"
 denied "git push -u origin fix-1" && fail "push with a record for HEAD must pass"
 denied "gh pr ready" && fail "gh pr ready with a record must pass"
 denied "env -u AI_AGENT \$(env | grep -o '^CLAUDE[A-Z_0-9]*' | sed 's/^/-u /') git push -u origin fix-1 2>&1 | tail -5" && fail "an env -u prefixed push of a reviewed commit must pass"
-denied "$(printf "git commit -q -F - <<'EOF'\nfix: bash -c git push; gh pr create\nEOF\ngit push origin fix-1")" && fail "a heredoc commit message then a reviewed push must pass"
+denied "$(printf "git commit -q -F - <<'EOF'\nfix: bash -c git push; gh pr create\nEOF\ngit push origin fix-1")" || fail "a commit and a push in one command must be refused, also after a heredoc message"
 [ -f "$(git -C "$R" rev-parse --path-format=absolute --git-common-dir)/nf-reviews/$(git -C "$R" rev-parse HEAD).json" ] || fail "record file must be keyed by the HEAD sha"
 add src/more.ts
 denied "git push origin fix-1" || fail "a record for an older sha must not count"

@@ -74,7 +74,8 @@ node bin/render-dashboard.cjs --self-test
 bash bin/phase-repos.test.sh
 bash bin/plan-gates.test.sh   # both plan:post gates on GSD 1.24.0 and 1.26.0 (npm, about 1 min)
 bash bin/docs-gate.test.sh
-bash bin/review-gate.test.sh
+bash bin/review-gate.test.sh            # about 1 min
+bash bin/review-gate-commands.test.sh   # which commands it reads, a few seconds
 bash hooks/autoinstall.test.sh
 node bin/proto-a11y.cjs --self-test
 node bin/ux-gate.cjs --self-test
@@ -115,6 +116,7 @@ UX gate rollout per app: ONE product PR that adds the rules file (`PATTERNS.md`)
 
 - `plan:pre` gates run only inside GSD's UI-spec branch, so both gates sit at `plan:post`: they stop the run after the planner wrote the plans, before execution.
 - The review gate trusts the local `origin/<base>` ref, and each round's `--findings` count is what the session reports. A new round 1 starts a new chain and resets the 5-fix-round count; a rebase needs round 1 again.
+- The review gate is a guard against mistakes, not a security control. Branch rules and the merge review stay the control.
 - The review gate sees commands of the Bash tool only: a push inside a script file, or from a plain terminal, is not checked. The record is a local file the session writes: it says the session ran the reviews, and a session could forge it; it cannot prove a reviewer found everything.
 - The review gate fails safe on some harmless commands in gated repos: quoted text that names a push and goes to a command that could run it (`python -c "...git push..."`, `npm run x -- "git push"`, `ssh`) is refused, and so is a push whose folder is in a variable (`cd $DIR && git push`). Say the push plainly instead.
 - `/gsd-ship` (1.16) runs only gates before the PR and only steps after it, so the ship flow is a wrapper skill, not injected text.
