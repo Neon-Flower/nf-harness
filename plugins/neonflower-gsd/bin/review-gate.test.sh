@@ -446,10 +446,15 @@ C="cat > d/t.sh <<'EOF'${NL}$P${NL}EOF"
 ok 'a python body that only writes text' "$W"
 ok 'the same with a folder in a variable' "T=/x; cd \$T/pg && $W"
 ok 'text that names import and os.system' "python3 - <<'EOF'${NL}open('t.py','w').write('''import os; os.system(\"$P\")''')${NL}EOF"
-ok 'another script after it' "$W${NL}bash other.test.sh; node tool.cjs t.sh"
+ok 'commands that only read after it' "$W${NL}bash -n t.sh && git diff --stat | cat; shellcheck t.sh"
+ok 'cat, then harmless commands' "$C${NL}bash -n d/t.sh; bash post.sh d/t.sh; bash other.sh \"\$X\" | tee \"\$LOG\"; cat d/t.sh | xargs echo; bash -c 'wc -l d/t.sh'"
+ok 'a commit message, then a script with a log' "git commit -F - <<'EOF'${NL}fix: $P${NL}EOF${NL}bash run.sh > \"\$LOG\" 2>&1"
+ok 'a page, then a tool that reads it' "cat > a.md <<'EOF'${NL}$P${NL}EOF${NL}npx prettier --write a.md; bash \"\$B\""
 ok 'cat into a file, another script after it' "$C${NL}bash other.test.sh"
 ok 'the written file is only read' "$C${NL}grep -c push d/t.sh; shellcheck d/t.sh; git add d/t.sh"
-for r in 'bash t.sh' 'bash -x d/t.sh' 'sh ./t.sh' '. ./t.sh' 'source t.sh' 'chmod +x t.sh; ./t.sh' 'timeout 60 bash t.sh' 'cat t.sh | bash' 'bash < t.sh' 'cp t.sh u.sh; bash u.sh' 'bash "$F"' 'bash *.sh' 'bash -c "cd d; ./t.sh"' 'echo t.sh | xargs bash' '(cd d && bash t.sh)' 'x=$(bash t.sh)' 'bash "t.sh"' 'if true; then bash t.sh; fi' 'python3 t.sh' 'find . -name t.sh -exec bash {} +'; do
+for r in 'bash t.sh' 'bash -x d/t.sh' 'sh ./t.sh' '. ./t.sh' 'source t.sh' 'chmod +x t.sh; ./t.sh' 'timeout 60 bash t.sh' 'cat t.sh | bash' 'bash < t.sh' 'cp t.sh u.sh; bash u.sh' 'bash "$F"' 'bash *.sh' 'bash -c "cd d; ./t.sh"' 'echo t.sh | xargs bash' '(cd d && bash t.sh)' 'x=$(bash t.sh)' 'bash "t.sh"' 'if true; then bash t.sh; fi' 'python3 t.sh' 'find . -name t.sh -exec bash {} +' \
+  'if ./t.sh; then echo a; fi' 'if true; then ./t.sh; fi' 'for i in 1 2; do ./t.sh; done' 'while ! ./t.sh; do sleep 1; done' 'F=./t.sh; $F' 'setsid ./t.sh' 'timeout -s KILL 60 ./t.sh' \
+  "ssh h 'bash -s' < t.sh" 'ssh h < t.sh' 'cat t.sh | ssh h' 'tmux new -d "bash t.sh"' 'su bob -c "bash t.sh"' 'flock l ./t.sh' 'bash <<< "$(cat t.sh)"' 'bash -o pipefail t.sh' 'npx tsx t.sh'; do
   no "python writes, then $r" "$W${NL}$r"; no "cat writes, then $r" "$C${NL}$r"
 done
 no 'written and run on one line' "cat > t.sh <<'EOF' && bash t.sh${NL}$P${NL}EOF"
@@ -476,6 +481,16 @@ no 'python output into a file that is run' "python3 - > o.sh <<'EOF'${NL}print('
 no 'python with a module or a script' "python3 -m x <<'EOF'${NL}open('a','w').write('$P')${NL}EOF"
 no 'a python body without its end' "python3 - <<'EOF'${NL}open('a','w').write('$P')"
 no 'a push after a python body' "$W${NL}$P"
+for r in 'timeout 60 bash' 'sudo -u bob bash' 'ssh h' 'docker exec -i c sh' 'xargs -I{} sh -c "{}"' 'while read -r c; do $c; done' 'parallel' './cat'; do
+  no "python output into $r" "python3 - <<'EOF' | $r${NL}print('$P')${NL}EOF"
+done
+for b in python3\ - cat; do
+  no "$b in a group, piped" "{ $b <<'EOF'${NL}print('$P')${NL}EOF${NL}} | bash"
+  no "$b with the shell on the next line" "$b <<'EOF' |${NL}print('$P')${NL}EOF${NL}bash"
+done
+no 'python writes a file with a built name' "python3 - <<'EOF'${NL}for n,b in (('a','$P'),('b','$P')): open(n+'.sh','w').write(b)${NL}EOF${NL}bash b.sh"
+no 'any script after a python body' "$W${NL}bash other.sh"
+S="$(printf 'x %.0s' $(seq 1 50000))"; [ "$(NF_GATE_LIMIT_MS=9000 hook "$C${NL}echo $S" | grep -c 'did not finish')" = 0 ] || fail "a long line is read in time"
 git -C "$R" switch -q docs-1
 
 # a git that hangs or a crash is not an answer: refused, never passed

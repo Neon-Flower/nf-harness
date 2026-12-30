@@ -2,8 +2,9 @@
 
 ## 0.22.13
 
-- Review gate: a Python text block that can only read and write text (no import, call or f-string that reaches a command) is data, like a block for `cat`. Until now a test file or a page that names a push could not be written that way.
-- Review gate: a text block that names a push is refused when the same command also runs the file it is written to (a shell, `source`, a pipe into a shell, a copy of the file). Write the file in one command and run it in the next.
+- Review gate: a Python text block that can only read and write text (no import, call or f-string that reaches a command) is data, like a block for `cat`, when the rest of the command only reads (`cat`, `git diff`, `grep`, `bash -n` and similar). Until now a test file or a page that names a push could not be written that way.
+- Review gate: a text block that names a push is refused when the same command also runs the file it is written to (a shell, `source`, a direct call, a launcher, a pipe into a shell, a copy of the file).
+- So: write the file in one command and run it in the next.
 
 ## 0.22.12
 

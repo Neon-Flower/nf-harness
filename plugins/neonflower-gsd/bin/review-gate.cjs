@@ -298,8 +298,8 @@ const PIPED = new RegExp(String.raw`\|&?\s*(?:(?:sudo|env|nohup|command|exec|\w+
 const RUNS_NEXT = new RegExp(String.raw`(?:^|[\s;&|({])(?:${RUNNER}|eval|source|\.)\s+(?:-\S+\s+)*["']?$`);
 // Heredocs: a body fed to a shell is commands (kept); a body fed to cat, tee, git commit -F and similar is data (cut);
 // a body fed to anything else (python, node, ssh, xargs) is a wrapper when it mentions a push. Two rules on top:
-// a Python body that can only read and write text is data too, and data with a push in it is a wrapper when the same command
-// also runs the file it is written to.
+// a Python body that can only read and write text is data too, when the rest of the command cannot run what it writes or prints;
+// data with a push in it is a wrapper when the same command also runs the file it is written to.
 const PY_LIBS = 're|json|pathlib|textwrap|string|datetime|collections|itertools|math|hashlib|difflib|csv|html|glob';
 const PY_IMPORT = new RegExp(String.raw`^[ \t]*(?:from[ \t]+(?:${PY_LIBS})[ \t]+import[ \t]+\w+(?:[ \t]*,[ \t]*\w+)*|import[ \t]+(?:${PY_LIBS})(?:[ \t]*,[ \t]*(?:${PY_LIBS}))*)[ \t]*$`, 'gm');
 const PY_STRING = /#[^\n]*|(?<!\w)([a-zA-Z]{0,2})('''(?:\\[^]|[^\\])*?'''|"""(?:\\[^]|[^\\])*?"""|'(?:\\[^]|[^'\\\n])*'|"(?:\\[^]|[^"\\\n])*")/g;
@@ -307,42 +307,74 @@ function pyTextOnly(body) {
   if (body.length > 200000) return false;
   // strings are data, but an f-string holds code; what is left must not reach a way to run something
   const code = body.replace(PY_STRING, (m, p, q) => (p && /f/i.test(p) ? ` ${q.replace(/^['"]+|['"]+$/g, '')} ` : ' 0 ')).replace(PY_IMPORT, '');
-  return !/['"\\]|[^\x00-\x7f]|__|\b(?:import|os|sys|exec\w*|eval|getattr|attrgetter|methodcaller|vars|globals|locals|builtins|modules|subprocess|popen|system|spawn\w*|loader|codecs|io)\b/i.test(code);
+  return !/['"\\]|[^\x00-\x7f]|__|\b(?:import|os|sys|exec\w*|eval|getattr|attrgetter|methodcaller|vars|globals|locals|builtins|modules|subprocess|popen|system|spawn\w*|loader|codecs|io|get_field|formatter)\b/i.test(code);
 }
-// Does the command (without heredoc bodies) run a file that it also writes? names: the targets of > and tee, and their copies.
-function runsWritten(cmd, extra) {
-  const q = cmd.replace(/"([^"\s]*)"|'([^'\s]*)'/g, '$1$2'); const names = new Set(extra);
+// Commands that never run a file they are given.
+const READS = new Set(['cat', 'tee', 'git', 'gh', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'jq', 'sort', 'uniq', 'diff', 'cmp', 'base64', 'printf', 'echo', 'ls', 'cd', 'pwd', 'mkdir',
+  'touch', 'chmod', 'cp', 'mv', 'ln', 'stat', 'file', 'cut', 'tr', 'true', 'test', '[', 'shellcheck', 'sha256sum', 'du', 'date', 'export', 'set']);
+const SYNTAX = /^(?:(?:bash|sh|zsh|dash|ksh)\s+-n|node\s+(?:--check|-c))\s/; // reads a script, does not run it
+const KEYWORD = /^(?:(?:if|then|elif|else|do|while|until|time|coproc|!)\s+)+/;
+const parts = (cmd) => cmd.split(/[<>$]\(|&&|\|\||[;&|\n(){}`]/).map((x) => x.trim().replace(KEYWORD, '')).filter(Boolean);
+const noTargets = (x) => x.replace(/\d*>&\d+|&?\d*>[>|]?\s*[^\s;&|<>()]+/g, ' ');
+// The rest of a command with a Python text body: only commands that read, so nothing there can run what the body writes or prints.
+const onlyReads = (cmd) => parts(noTargets(cmd.replace(/["']/g, ''))).every((x) => {
+  const t = tokens(x); const w = t[cmdStart(t, {})]; // the whole word: ./cat is a file, not cat
+  return w === undefined || READS.has(w) || SYNTAX.test(x) || /^python[\d.]*(\s+-[IBSEsuq]*)*$/.test(x);
+});
+// Does the command (without heredoc bodies) run the file that a body was written to? openers: the lines with such a body.
+const PAGE = /\.(md|txt|json|html|ya?ml|csv|css)$/i; // run only when a shell is told to
+function runsWritten(cmd, openers) {
+  const plain = (x) => x.replace(/["']/g, ''); const names = new Set();
   const add = (x) => { const b = path.basename(x); if (b && x !== '/dev/null') names.add(b); };
-  for (const m of q.matchAll(/>[>|]?\s*([^\s;&|<>()]+)/g)) add(m[1]);
-  for (const m of q.matchAll(/\btee\s+([^;&|<>()\n]+)/g)) for (const x of tokens(m[1])) if (!x.startsWith('-')) add(x);
-  const segs = q.replace(/>[>|]?\s*[^\s;&|<>()]+/g, ' ').split(/\$\(|&&|\|\||[;&|\n(){}`]/).map(tokens).filter((t) => t.length);
-  for (const t of segs) if (/^(cp|mv|ln|install)$/.test(word(t, cmdStart(t, {}))) && t.some((x) => names.has(path.basename(x)))) t.slice(1).forEach(add);
-  const hit = (x) => names.has(path.basename(x)) || /[$*?[]/.test(path.basename(x)); // a name that only the shell knows counts
-  const named = [...names].some((n) => segs.some((t) => t.some((x) => x.includes(n))));
-  return segs.some((t) => {
-    if (names.has(word(t, cmdStart(t, {})))) return true;
-    return t.some((x, k) => {
-      const w = path.basename(x); const a = t.slice(k + 1).filter((y) => !/^[-<+]/.test(y));
-      if (/^(python[\d.]*|node|perl|ruby)$/.test(w)) return a.length > 0 && hit(a[0]);
-      if (!SHELLS.has(w) && !/^(source|\.|eval|xargs|parallel)$/.test(w)) return false;
-      return a.some(hit) || ((!a.length || t[k + 1].startsWith('-') || /^(eval|xargs|parallel)$/.test(w)) && named) || [...names].some((n) => n.includes('$'));
-    });
-  });
+  for (const l of [...openers, ...cmd.split('\n').filter((x) => /^\s*[)}]/.test(x))].map(plain)) {
+    for (const m of l.matchAll(/>[>|]?\s*([^\s;&|<>()]+)/g)) add(m[1]);
+    for (const m of l.matchAll(/\btee\s+([^;&|<>()\n]+)/g)) for (const x of tokens(m[1])) if (!x.startsWith('-')) add(x);
+  }
+  if (!names.size) return false;
+  const segs = parts(noTargets(plain(cmd))); const hit = (x) => names.has(path.basename(x));
+  for (const x of segs) {
+    const t = tokens(x); const m = /^(\w+)=(.+)$/.exec(t.length === 1 ? t[0] : '');
+    if (m && hit(m[2])) names.add(`$${m[1]}`).add(`\${${m[1]}}`);
+    if (/^(cp|mv|ln|install)$/.test(t[0]) && t.some(hit)) t.slice(1).forEach(add);
+  }
+  const all = [...names]; const script = all.some((n) => !PAGE.test(n)); const named = segs.some((x) => tokens(x).some(hit));
+  const unknown = all.some((n) => n.startsWith('$')); // written to a name in a variable: any script may be that file
+  const runs = (x) => {
+    if (SYNTAX.test(x)) return false;
+    const t = tokens(x); const i = cmdStart(t, {}); const w = word(t, i);
+    if (!w) return false;
+    if (hit(t[i])) return true;
+    if (READS.has(w)) return false;
+    const shell = SHELLS.has(w) || w === 'source' || w === '.';
+    if (shell || /^(python[\d.]*|node|perl|ruby)$/.test(w)) {
+      let k = i + 1;
+      while (k < t.length && /^[-+<]/.test(t[k])) {
+        if (shell && /^-[a-zA-Z]*c$/.test(t[k])) return runs(t.slice(k + 1).join(' '));
+        k += /^[-+]o$/.test(t[k]) ? 2 : 1;
+      }
+      if (k >= t.length) return shell && named; // it reads its commands from a pipe
+      return hit(t[k]) || (shell && (unknown || (script && /[$*?[]/.test(path.basename(t[k])))));
+    }
+    // any other program may start the file it is given; xargs, ssh and eval also run what a pipe gives them
+    const rest = t.slice(i + 1);
+    if (rest.some((y) => READS.has(y))) return false;
+    if (/^(xargs|parallel|ssh|eval|docker|su)$/.test(w)) return named;
+    return rest.some((y) => hit(y) && (!PAGE.test(y) || rest.some((z) => SHELLS.has(z))));
+  };
+  return segs.some(runs);
 }
 function heredocs(s, depth = 0) {
   const noJoin = () => { out[out.length - 1] = out[out.length - 1].replace(/\\+$/, ''); }; // the line after a body never joins the line before it
-  const out = []; const ends = []; const loose = []; let wrapper = false; let held = false; const names = []; // loose: cut lines whose $( ) and backticks the shell still runs
+  const out = []; const ends = []; const loose = []; let wrapper = false; let written = false; const held = []; // loose: cut lines whose $( ) and backticks the shell still runs
   for (const line of s.split('\n')) {
     if (ends.length) {
       const e = ends[0];
       if (line.replace(/^\t+/, '').trim() === e.word) {
-        if (e.py && e.pushy) {
-          if (pyTextOnly(e.py.join('\n'))) { held = true; for (const m of e.py.join('\n').matchAll(/["']([^"'\s]{1,300})["']/g)) names.push(path.basename(m[1])); } else wrapper = true;
-        }
+        if (e.py && e.pushy) { if (pyTextOnly(e.py.join("\n"))) written = true; else wrapper = true; }
         ends.shift(); noJoin(); continue;
       }
       if (e.py) { e.py.push(line); e.pushy = e.pushy || pushy(line); continue; }
-      if (e.mode === 'cut' && pushy(line)) held = true;
+      if (e.mode === 'cut' && pushy(line)) held.push(e.line);
       if (e.mode === 'keep') out.push(line); else if (e.mode === 'runner' && pushy(line)) wrapper = true;
       if (e.mode !== 'keep' && !e.quoted) loose.push(line);
       continue;
@@ -355,11 +387,13 @@ function heredocs(s, depth = 0) {
       const run = vis.slice(m.index).split(/&&|\|\||;/)[0].search(PIPED) >= 0 || RUNS_NEXT.test(vis.slice(0, m.index).replace(/(?:[$<]\(|`)[^()`]*$/, ''));
       // only a quoted body at the top level: the shell changes nothing in it, and its output is not run as a command
       const py = !run && m[1] && depth === 0 && /^python[\d.]*$/.test(w) && t.slice(cmdStart(t, {}) + 1).every((x) => /^-[IBSEsuq]*$/.test(x)) && !/\$\(|`|[<>]\(/.test(out.join('\n'));
-      ends.push({ word: m[2], quoted: !!m[1], py: py ? [] : null, mode: SHELLS.has(w) || run ? 'keep' : DATA.has(w) ? 'cut' : 'runner' });
+      ends.push({ word: m[2], quoted: !!m[1], py: py ? [] : null, line, mode: SHELLS.has(w) || run ? 'keep' : DATA.has(w) ? 'cut' : 'runner' });
       out[out.length - 1] = out[out.length - 1].split(m[0]).join(' '); // read once: a nested check would cut what follows as a second body
     }
   }
-  if (ends.some((e) => e.py && e.pushy) || (held && runsWritten(out.join('\n'), names))) wrapper = true; // a body without its end mark is not read
+  const rest = out.join('\n');
+  if (ends.some((e) => e.py && e.pushy) || (written && !onlyReads(rest))) wrapper = true; // a body without its end mark is not read
+  if (held.length && (rest.search(PIPED) >= 0 || runsWritten(rest, held))) wrapper = true;
   // `git \` + line break + `push` is one line. Not after a #: a comment does not continue, joining would hide the next line.
   const text = out.join('\n').replace(/\\([^])/g, (m, c, at, all) => (c === '\n' && !all.slice(all.lastIndexOf('\n', at) + 1, at).includes('#') ? '' : m));
   return { text, loose: loose.join('\n'), wrapper };
@@ -632,7 +666,7 @@ function hooksMissing(c) {
   if (p && fs.existsSync(path.resolve(top || c.dir, p, 'pre-push'))) return null;
   const why = `Review gate: this repo checks each push with .githooks/pre-push, but the copy in ${top || c.dir} does not hold that file, so the push would go out unchecked.`;
   if (!top || git({ dir: top }, 'rev-parse', '--is-inside-work-tree') !== 'true') return `${why} Push from a worktree of the branch.`;
-  return `${why} Restore it: git -C ${top} checkout HEAD -- .githooks (in a sparse copy first: git -C ${top} sparse-checkout add .githooks). Then push again.`;
+  return `${why} Restore it: git -C '${top}' checkout HEAD -- .githooks (in a sparse copy first: git -C '${top}' sparse-checkout add .githooks). Then push again.`;
 }
 function judge(raw, cwd) {
   const r = analyze(raw, cwd);
