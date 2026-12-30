@@ -440,6 +440,18 @@ ok 'a quoted heredoc written to a file' "cat > /dev/null <<'EOF'${NL}\$($P)${NL}
 ok 'a harmless substitution' 'echo "$(git log --oneline | grep push)"'
 ok 'a search for the words' "echo \"\$(grep -c '$P' log)\""
 ok 'a pipe into a script name' "echo x | sh.py; echo '$P'"
+# a call right after a written line break or tab in a program text is a call: \b sees one word there ("ngit")
+for q in "$P" 'gh pr create --draft' 'gh pr ready'; do for e in '\n' '\t' '\r\n'; do
+  no "python -c runs $e$q" "python3 -c \"import subprocess; subprocess.run('cd x$e$q', shell=True)\""
+  no "a python block runs $e$q" "python3 - <<'EOF'${NL}import os; os.system('cd x$e$q')${NL}EOF"
+  no "printf into bash with $e$q" "printf 'cd x$e$q' | bash"
+  no "bash -c with $e$q" "bash -c \$'cd x$e$q'"
+  ok "text with $e$q into a file" "printf 'a$e$q' > a.md"
+  ok "a python block that writes $e$q" "python3 - <<'EOF'${NL}open('t.sh','w').write('a$e$q')${NL}EOF${NL}bash -n t.sh"
+  ok "a commit message with $e$q" "git commit -m 'a$e$q'"
+  ok "a search for $e$q" "grep -c 'a$e$q' log"
+done; done
+ok 'a word that only ends in git' "python3 -c \"print('digit push, legit push, a\\\\nlegit push')\""
 # text that is only written into a file is no push; when the same command also runs that file, it is refused
 W="python3 - <<'EOF'${NL}import re${NL}s = open('t.sh').read()${NL}open('t.sh', 'w').write(s + 'run 2 \"$P\"\\n')${NL}EOF"
 C="cat > d/t.sh <<'EOF'${NL}$P${NL}EOF"

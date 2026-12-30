@@ -267,13 +267,16 @@ const PLAIN = (why) => `Review gate: ${why}. Say the push plainly in its own com
 const MOVED = (sub) => { const m = sub === NPM_VERSION ? sub : `git ${sub}`; return `Review gate: ${m} and the push (or PR) are in one command, so the gate would check the commit from before ${m}. Run ${m} in its own command first, then push in the next one.`; };
 
 // --- command parsing ---
-const PUSHY = /\bgit\b[\s\S]*\bpush\b|\bgh\b[\s\S]*\bpr\s+(?:-\S+\s+(?:[^\s-]\S*\s+)?)*(create|new|ready)\b/;
+// A word starts at \b, or after a written line break or tab ('\ngit push' in a program text: \b sees one word "ngit").
+const GIT = String.raw`(?:\b|(?<=\\[nrt]))git\b`, GH = String.raw`(?:\b|(?<=\\[nrt]))gh\b`;
+const CALLS = new RegExp(`${GIT}|${GH}`), HAS_GH = new RegExp(GH);
+const PUSHY = new RegExp(String.raw`${GIT}[\s\S]*\bpush\b|${GH}[\s\S]*\bpr\s+(?:-\S+\s+(?:[^\s-]\S*\s+)?)*(create|new|ready)\b`);
 // The same two PR commands through gh api: a write to .../pulls, or a GraphQL mutation.
 const API_WRITE = /(?:^|\s)(?:-[fF]|--(?:raw-)?field\b|--input\b|(?:-X|--method)[\s=]*["']?POST\b)/i;
 const API_PULLS = /\/pulls\/?(?![\w/-])/;
 const API_MUTATION = /\b(?:createPullRequest|markPullRequestReadyForReview)\b/;
 const API_GET = /(?:-X|--method)[\s=]*["']?GET\b/i;
-const pushy = (s) => PUSHY.test(s) || (/\bgh\b/.test(s) && (API_MUTATION.test(s) || (API_PULLS.test(s) && API_WRITE.test(s))));
+const pushy = (s) => PUSHY.test(s) || (HAS_GH.test(s) && (API_MUTATION.test(s) || (API_PULLS.test(s) && API_WRITE.test(s))));
 // git commands that move a branch or HEAD: a push after one of them in the same command sends a commit the gate never saw.
 const MOVES = new Set(['commit', 'merge', 'switch', 'checkout', 'reset', 'rebase', 'cherry-pick', 'revert', 'pull', 'am', 'update-ref']);
 // npm version <new> commits and tags. Without a new version it only prints; --no-git-tag-version leaves git alone.
@@ -656,7 +659,7 @@ const HARMLESS = new Set(['echo', 'printf', 'grep', 'egrep', 'fgrep', 'rg', 'cat
 
 function verdict(input) {
   const raw = String(((input && input.tool_input) || {}).command || '');
-  if (!/\b(git|gh)\b/.test(raw)) return null;
+  if (!CALLS.test(raw)) return null;
   const cwd = (input && input.cwd) || process.cwd();
   if (!fs.existsSync(cwd)) return null;
   // an apostrophe in a comment line (# don't) pairs with a later quote and hides what is between: read the command without them too
@@ -809,7 +812,7 @@ if (require.main === module) {
     if (!child) {
       let cmd; try { cmd = JSON.parse(buf).tool_input.command; } catch { /* refused below */ }
       if (typeof cmd !== 'string') return refuse('Review gate: the check could not read this call, so it did not run. Try once more; if it comes again, the gate or Claude Code is broken.');
-      if (!/\b(git|gh)\b/.test(cmd)) return; // most commands: no second process
+      if (!CALLS.test(cmd)) return; // most commands: no second process
       const r = spawnSync(process.execPath, [__filename, 'hook-check'], { input: buf, timeout: HOOK_MS, killSignal: 'SIGKILL', maxBuffer: 1 << 24, stdio: ['pipe', 'pipe', 'ignore'] });
       if (r.error || r.status !== 0) refuse(PLAIN('the check of this command did not finish'));
       else if (r.stdout && r.stdout.length) { let why; try { why = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason; } catch { why = PLAIN('the check of this command gave no clear answer'); } refuse(why); }
